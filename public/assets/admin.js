@@ -827,7 +827,7 @@
         h('div', { class: 'row-actions' }, releaseAllBtn, copyReleaseBtn),
         h('p', { class: 'hint' }, 'Tick a period when you are ready for students to see it. The Final Grade appears only after all four periods are released. Greyed grades below are still hidden from students.'), relMsg),
       h('section', { class: 'panel subject-section', id: 'subject-students' }, h('h3', {}, '3. Students and accounts'),
-        h('div', { class: 'row-actions' }, acctBtn), h('p', { class: 'hint' }, 'Usernames are generated as lastname.studentID (for example delacruz.2023-0101); if a Student ID is missing, lastname.firstname is used. Each student gets a one-time temporary password.'), studentsTable),
+        h('div', { class: 'row-actions' }, acctBtn), h('p', { class: 'hint' }, 'Usernames are generated as lastname plus the last 6 digits of the Student ID (for example C-2024-03404 with Dela Cruz, Juan becomes delacruz.403404); if a Student ID has no digits, lastname.firstname is used. Each student gets a one-time temporary password.'), studentsTable),
       h('section', { class: 'panel subject-section', id: 'subject-activity' }, logDetails));
   }
 

@@ -30,13 +30,11 @@ function namePart(value) {
     .replace(/[^a-z0-9]+/g, '');
 }
 
-// Student IDs keep their hyphens/dots/underscores: "2023-0101" -> "2023-0101".
-function idPart(value) {
-  return String(value || '')
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, '');
+// Student IDs may carry prefix letters and separators; the username suffix is their last 6 digits:
+// "C-2024-03404" -> "403404". An ID with fewer digits uses all of them.
+function idSuffix(value) {
+  const digits = String(value || '').replace(/\D+/g, '');
+  return digits.slice(-6);
 }
 
 function join(parts) {
@@ -50,12 +48,11 @@ function usernameFromFullName(fullName) {
 
 function studentUsername(fullName, studentNo) {
   const { firstName, lastName } = splitFullName(fullName);
-  const id = idPart(studentNo);
-  return join([namePart(lastName), id || namePart(firstName)]);
+  return join([namePart(lastName), idSuffix(studentNo) || namePart(firstName)]);
 }
 
 function isValidUsername(username) {
   return USERNAME_RE.test(String(username || ''));
 }
 
-module.exports = { USERNAME_RE, splitFullName, usernameFromFullName, studentUsername, isValidUsername };
+module.exports = { USERNAME_RE, splitFullName, usernameFromFullName, studentUsername, isValidUsername, idSuffix };

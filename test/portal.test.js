@@ -61,7 +61,9 @@ test('usernames are generated from full names and Student IDs', () => {
   assert.equal(usernameFromFullName('Pedro Reyes'), 'reyes.pedro');
   assert.equal(usernameFromFullName('Dela Cruz, Juan'), 'delacruz.juan');
   assert.equal(usernameFromFullName("O'Connor, Mary-Jane"), 'oconnor.maryjane');
-  assert.equal(studentUsername('Dela Cruz, Juan', '2023-0101'), 'delacruz.2023-0101');
+  assert.equal(studentUsername('Dela Cruz, Juan', 'C-2024-03404'), 'delacruz.403404');
+  assert.equal(studentUsername('Dela Cruz, Juan', '2023-0101'), 'delacruz.230101');
+  assert.equal(studentUsername('Dela Cruz, Juan', 'N-42'), 'delacruz.42', 'short IDs use all available digits');
   assert.equal(studentUsername('Dela Cruz, Juan', ''), 'delacruz.juan');
   assert.equal(studentUsername('Dela Cruz, Juan', null), 'delacruz.juan');
 });
@@ -120,8 +122,8 @@ test('end-to-end: publish, release, student view, isolation', needDb, async (t) 
   assert.equal((await teacher.get('/api/admin/subjects')).json.find(x => x.id === id).accountsPending, 0);
   const juan = acc.json.created.find(c => c.studentNo === '2023-0101');
   const maria = acc.json.created.find(c => c.studentNo === '2023-0102');
-  assert.equal(juan.username, 'delacruz.2023-0101');
-  assert.equal(maria.username, 'santos.2023-0102');
+  assert.equal(juan.username, 'delacruz.230101');
+  assert.equal(maria.username, 'santos.230102');
   assert.ok(juan.tempPassword.length >= 10);
   assert.equal((await teacher.post(`/api/admin/subjects/${id}/accounts`, {})).json.created.length, 0, 'no duplicate accounts');
   assert.ok(!JSON.stringify(await S.db.all('SELECT password_hash FROM users')).includes(juan.tempPassword), 'passwords are stored hashed');

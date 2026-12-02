@@ -51,9 +51,10 @@ Stack: Node 22 + Express, PostgreSQL 17, Caddy (HTTPS), all in Docker Compose.
    box → **Check file** → **Import**. Every student needs a **Student ID** in the gradebook; rows without one are
    skipped and listed. The subject header and Overview show when the last successful import happened. A sticky
    **Publish / Release / Students / Activity** bar jumps between sections of the long subject page.
-3. **Create accounts**: usernames are generated as `lastname.studentID` (for example `delacruz.2023-0101`).
-   If a Student ID is missing, the fallback is `lastname.firstname`. Each student gets a one-time temporary
-   password (shown once, downloadable as CSV). Hand them out privately. Students must choose their own at first sign-in.
+3. **Create accounts**: usernames are generated as `lastname` + the **last 6 digits** of the Student ID. For example,
+   Student ID `C-2024-03404` with the name `Dela Cruz, Juan` becomes `delacruz.403404`. If a Student ID has no digits,
+   the fallback is `lastname.firstname`. Each student gets a one-time temporary password (shown once, downloadable as
+   CSV). Hand them out privately. Students must choose their own at first sign-in.
 4. Tick **Prelim / Midterm / Pre-Finals / Finals** when you want students to see each period.
    The Final Grade appears only after all four are released. **Release all** and **Copy from subject** set all four
    flags at once after confirmation. In **Students and accounts**, search by name/Student ID, filter by account
