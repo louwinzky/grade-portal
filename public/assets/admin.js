@@ -259,8 +259,7 @@
   }
 
   function createTeacherDialog() {
-    const u = field('nt-user', 'Username', '', { maxlength: 64, placeholder: 'reyes', required: true });
-    const n = field('nt-name', 'Full name', '', { maxlength: 80, placeholder: 'Prof. Reyes', required: true }, true);
+    const n = field('nt-name', 'Full name', '', { maxlength: 80, placeholder: 'Reyes, Pedro', required: true });
     const owner = h('input', { type: 'checkbox', id: 'nt-owner' });
     const msg = h('p', { class: 'msg', role: 'alert' });
     const form = h('form', { method: 'dialog', onsubmit: async (e) => {
@@ -268,7 +267,7 @@
       msg.className = 'msg'; msg.textContent = '';
       try {
         const r = await api('/api/admin/teachers', { method: 'POST', body: {
-          username: u.input.value, fullName: n.input.value, owner: owner.checked } });
+          fullName: n.input.value, owner: owner.checked } });
         dlg.close(); dlg.remove();
         credentialsDialog('Instructor account created',
           [{ studentNo: r.username, fullName: r.fullName, username: r.username, tempPassword: r.tempPassword }],
@@ -277,14 +276,14 @@
       } catch (err) { msg.className = 'msg err'; msg.textContent = err.message; }
     } },
       h('div', { class: 'db' },
-        h('div', { class: 'form-grid' }, u.wrap, n.wrap),
+        n.wrap,
         h('label', { class: 'check', for: 'nt-owner' }, owner, ' Grant owner access (can create and manage instructor accounts)'),
-        h('p', { class: 'hint' }, 'A temporary password will be generated and shown only once.'), msg),
+        h('p', { class: 'hint' }, 'The username is generated from the name as lastname.firstname (for example reyes.pedro). A temporary password will be generated and shown only once.'), msg),
       h('div', { class: 'df' },
         h('button', { class: 'btn ghost', type: 'button', onclick: () => { dlg.close(); dlg.remove(); } }, 'Cancel'),
         h('button', { class: 'btn', type: 'submit' }, 'Create instructor')));
     const dlg = h('dialog', { class: 'wide' }, h('div', { class: 'dh' }, 'New instructor'), form);
-    rememberDialogFocus(dlg); document.body.append(dlg); dlg.showModal(); u.input.focus();
+    rememberDialogFocus(dlg); document.body.append(dlg); dlg.showModal(); n.input.focus();
   }
 
   function errorDialog(title, errors, after, intro = 'These rows were not created. Fix the CSV and upload it again.') {
@@ -308,7 +307,7 @@
     const fileName = h('span', { class: 'file-name' }, 'No file chosen');
     const drop = h('label', { class: 'dropzone', for: fileId }, icon('upload'),
       h('span', { class: 'drop-text' }, h('strong', {}, 'Choose an instructor CSV or drop it here'),
-        h('span', { class: 'hint' }, 'Columns: Username, Full name, optional Email, optional Owner')),
+        h('span', { class: 'hint' }, 'Columns: Full name, optional Email, optional Owner')),
       fileName, file);
     drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
     drop.addEventListener('dragleave', () => drop.classList.remove('over'));
@@ -325,7 +324,7 @@
       fileName.classList.toggle('has-file', !!f);
     });
     const templateBtn = h('button', { class: 'btn ghost small', type: 'button', onclick: () => {
-      downloadCsv([['Username', 'Full name', 'Email', 'Owner'], ['sample.teacher', 'Sample Teacher', 'sample.teacher@school.edu', 'no']], 'instructor-template.csv');
+      downloadCsv([['Full name', 'Email', 'Owner'], ['Reyes, Pedro', 'pedro.reyes@school.edu', 'no']], 'instructor-template.csv');
       toast('Template downloaded.', 'ok');
     } }, 'Download template');
     const msg = h('p', { class: 'msg', role: 'alert' });
@@ -336,7 +335,7 @@
         h('p', {}, 'Add several instructors at once. Each row gets a one-time password; rows with an Email also get a one-time setup link sent by email.'),
         drop,
         h('div', { class: 'row-actions' }, templateBtn),
-        h('p', { class: 'hint' }, 'Up to 50 instructor accounts in total. Usernames are case-sensitive; invalid, duplicate or existing usernames/emails are skipped and reported. The setup link expires in 72 hours and never contains a password. If SMTP is off or delivery fails, use the one-time password below.'),
+        h('p', { class: 'hint' }, 'Up to 50 instructor accounts in total. Usernames are generated from each full name as lastname.firstname; invalid, duplicate or existing generated usernames/emails are skipped and reported. The setup link expires in 72 hours and never contains a password. If SMTP is off or delivery fails, use the one-time password below.'),
         msg),
       h('div', { class: 'df' },
         h('button', { class: 'btn ghost', type: 'button', onclick: () => { dlg.close(); dlg.remove(); } }, 'Cancel'),
@@ -745,11 +744,14 @@
         async () => { created = await api(`/api/admin/students/${st.studentId}/reset-password`, { method: 'POST' }); },
         { danger: false, after: async () => { credentialsDialog('New temporary password', [created]); } });
     } }, 'Reset password');
-    const copyUsernameBtn = (st) => h('button', { class: 'btn ghost small', type: 'button',
-      'aria-label': `Copy username ${st.studentNo}`, onclick: async () => {
-        const ok = await copyText(st.studentNo);
-        toast(ok ? `Username ${st.studentNo} copied.` : 'Could not copy username.', ok ? 'ok' : 'err');
-      } }, icon('copy'), 'Copy username');
+    const copyUsernameBtn = (st) => {
+      const username = st.username || st.studentNo;
+      return h('button', { class: 'btn ghost small', type: 'button',
+        'aria-label': `Copy username ${username}`, onclick: async () => {
+          const ok = await copyText(username);
+          toast(ok ? `Username ${username} copied.` : 'Could not copy username.', ok ? 'ok' : 'err');
+        } }, icon('copy'), 'Copy username');
+    };
     const studentSearch = h('input', { type: 'search', placeholder: 'Search name or Student ID…', 'aria-label': 'Search students' });
     const accountFilter = h('select', { 'aria-label': 'Filter students by account status' },
       h('option', { value: 'all' }, 'All accounts'),
@@ -790,7 +792,8 @@
         const r = await api(`/api/admin/subjects/${s.id}/accounts`, { method: 'POST' });
         await openSubject(s.id);
         if (r.created.length) credentialsDialog(`${r.created.length} account(s) created`, r.created);
-        else toast('All enrolled students already have accounts.', 'ok');
+        if (r.skipped && r.skipped.length) toast(`${r.skipped.length} student account(s) could not be created; check the student name and retry.`, 'err');
+        else if (!r.created.length) toast('All enrolled students already have accounts.', 'ok');
       } catch (err) { acctBtn.disabled = false; toast(err.message); }
     } }, noAccount ? `Create accounts for ${noAccount} student${noAccount === 1 ? '' : 's'}` : 'All students have accounts');
 
@@ -824,7 +827,7 @@
         h('div', { class: 'row-actions' }, releaseAllBtn, copyReleaseBtn),
         h('p', { class: 'hint' }, 'Tick a period when you are ready for students to see it. The Final Grade appears only after all four periods are released. Greyed grades below are still hidden from students.'), relMsg),
       h('section', { class: 'panel subject-section', id: 'subject-students' }, h('h3', {}, '3. Students and accounts'),
-        h('div', { class: 'row-actions' }, acctBtn), h('p', { class: 'hint' }, 'Usernames are Student IDs. Each student gets a one-time temporary password.'), studentsTable),
+        h('div', { class: 'row-actions' }, acctBtn), h('p', { class: 'hint' }, 'Usernames are generated as lastname.studentID (for example delacruz.2023-0101); if a Student ID is missing, lastname.firstname is used. Each student gets a one-time temporary password.'), studentsTable),
       h('section', { class: 'panel subject-section', id: 'subject-activity' }, logDetails));
   }
 

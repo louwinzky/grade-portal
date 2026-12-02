@@ -12,8 +12,8 @@ We request approval before using the Grade Portal with real student data. This d
 - The separate gradebook system remains the source of truth. Grades enter the portal only when an instructor uploads
   that gradebook's **Registrar Report (CSV)**. This published-copy model has been technically confirmed by the
   maintainer; no live gradebook database is exposed to the portal.
-- Students sign in with their Student ID and see only their own record. Unreleased periods are removed server-side
-  and never sent to the browser.
+- Students sign in with a generated username (`lastname.studentID`, or `lastname.firstname` when no Student ID is
+  stored) and see only their own record. Unreleased periods are removed server-side and never sent to the browser.
 - Instructors release each period explicitly (Prelim, Midterm, Pre Finals, Finals). The Final Grade appears only
   after all four are released.
 - Stored fields are limited to student number/name and four period percentages, final percentage, final grade
@@ -22,7 +22,8 @@ We request approval before using the Grade Portal with real student data. This d
 ## Access and controls
 
 - Accounts: student accounts are created/reset by instructors; instructor accounts are managed by an Owner/operator.
-- Usernames and student numbers are case-sensitive; passwords are at least 8 characters and hashed.
+- Usernames are generated from names (students `lastname.studentID`, instructors `lastname.firstname`); student
+  numbers are case-sensitive; passwords are at least 8 characters and hashed.
 - Optional instructor two-factor sign-in with authenticator app and one-time backup codes.
 - Instructor-only password recovery by verified email; SMS delivery is disabled by default.
 - HTTPS through Caddy, session cookies are HttpOnly/SameSite=Strict/Secure, database is not exposed outside Docker's

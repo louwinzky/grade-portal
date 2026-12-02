@@ -24,7 +24,7 @@ Stack: Node 22 + Express, PostgreSQL 17, Caddy (HTTPS), all in Docker Compose.
 4. **Create your instructor account** (prints a one-time password; you choose a new one at first sign-in).
    The first instructor becomes the **Owner**, who can manage accounts from the dashboard:
    ```bash
-   docker compose exec app node scripts/create-teacher.js prof "Prof. Reyes"
+   docker compose exec app node scripts/create-teacher.js "Reyes, Pedro"
    ```
 5. **DNS**: point `PORTAL_HOST` at this host (router/DNS record). Open `https://<PORTAL_HOST>/login`.
 6. **HTTPS trust**: Caddy issues certificates from its own internal CA, so devices show a warning until they trust it.
@@ -51,14 +51,15 @@ Stack: Node 22 + Express, PostgreSQL 17, Caddy (HTTPS), all in Docker Compose.
    box → **Check file** → **Import**. Every student needs a **Student ID** in the gradebook; rows without one are
    skipped and listed. The subject header and Overview show when the last successful import happened. A sticky
    **Publish / Release / Students / Activity** bar jumps between sections of the long subject page.
-3. **Create accounts**: usernames are Student IDs, each student gets a one-time temporary password
-   (shown once, downloadable as CSV). Hand them out privately. Students must choose their own at first sign-in.
+3. **Create accounts**: usernames are generated as `lastname.studentID` (for example `delacruz.2023-0101`).
+   If a Student ID is missing, the fallback is `lastname.firstname`. Each student gets a one-time temporary
+   password (shown once, downloadable as CSV). Hand them out privately. Students must choose their own at first sign-in.
 4. Tick **Prelim / Midterm / Pre-Finals / Finals** when you want students to see each period.
    The Final Grade appears only after all four are released. **Release all** and **Copy from subject** set all four
    flags at once after confirmation. In **Students and accounts**, search by name/Student ID, filter by account
    status, or copy a username with one click. Re-import any time to update grades.
 
-Students sign in with their Student ID, see only released periods, and can use **Print** for a clean
+Students sign in with their generated username, see only released periods, and can use **Print** for a clean
 print/save-as-PDF copy of their grades (navigation, filters and buttons are left out of the printout). The student
 sidebar shows who is signed in, and **How averages work** beside Term/Overall Avg jumps to the FAQ explanation.
 The term/summary bar stays visible while long grade lists scroll, and switching between Grades, FAQs and Privacy
@@ -78,7 +79,10 @@ real devices. `docs/STUDENT-MOBILE-PLAN.md` records the later APK/Capacitor and 
 The **first instructor created becomes the Owner**. The Owner (and any other instructor they promote) sees an
 **Instructors** item in the dashboard sidebar and can manage up to ~50 accounts there:
 
-- **New instructor** — username, full name and optional Owner access. A random temporary password is generated and shown **once** (copy it or download the CSV before closing the dialog). They must choose their own password at first sign-in. Usernames are **case-sensitive** (`Prof` and `prof` are different accounts) and must be unique.
+- **New instructor** — full name and optional Owner access. The username is generated from the name as
+  `lastname.firstname` (for example `reyes.pedro`), never typed in. A random temporary password is generated and
+  shown **once** (copy it or download the CSV before closing the dialog). They must choose their own password at
+  first sign-in. Generated usernames are lowercase, case-sensitive when signing in, and must be unique.
   Passwords must be at least 8 characters.
 - **Reset password** — issues a new temporary password, signs the instructor out everywhere and forces another
   password change at next sign-in. Use this when they forget their password. **You cannot reset yourself here**:
@@ -88,13 +92,14 @@ The **first instructor created becomes the Owner**. The Owner (and any other ins
   are kept. Re-enable to let them back in with their existing password.
 - **Make owner / Remove owner** — owners can create and manage accounts. At least one active Owner is always kept;
   you cannot disable or demote yourself.
-- **Bulk add CSV** — upload a `Username, Full name` CSV with optional `Email` and `Owner` columns (template in the
-  dialog). A row with an Email also receives a one-time **setup link** valid for 72 hours; the email contains the
-  username and link, never a password. Finishing setup verifies the email and replaces the temporary password.
-  Blank Email still creates the account and leaves the one-time password as the fallback. If SMTP is off or delivery
-  fails, the row is reported by line and the password is shown once in the credentials dialog. Invalid, duplicate
-  or existing usernames/emails are skipped and reported before any account is written; the ~50-account cap still
-  applies.
+- **Bulk add CSV** — upload a `Full name` CSV with optional `Email` and `Owner` columns (template in the dialog).
+  Usernames are generated from each full name as `lastname.firstname`; any `Username` column is ignored. A row with
+  an Email also receives a one-time **setup link** valid for 72 hours; the email contains the username and link,
+  never a password. Finishing setup verifies the email and replaces the temporary password. Blank Email still
+  creates the account and leaves the one-time password as the fallback. If SMTP is off or delivery fails, the row is
+  reported by line and the password is shown once in the credentials dialog. Invalid names, duplicate or existing
+  generated usernames, and duplicate emails are skipped and reported before any account is written; the ~50-account
+  cap still applies.
 - **Copy list / Export CSV** — copy the instructor list to the clipboard as tab-separated text, or download it as
   a CSV for record-keeping (username, name, status, access, subject count and last login).
 
@@ -124,7 +129,7 @@ If nobody can sign in (e.g. the Owner is locked out), an operator with shell acc
 docker compose exec app node scripts/reset-teacher-password.js prof
 ```
 It prints a one-time password, ends that instructor's sessions, forces a password change and writes an audit entry. To create another instructor from the shell, use
-`docker compose exec app node scripts/create-teacher.js [--owner] <username> "<Full Name>"`.
+`docker compose exec app node scripts/create-teacher.js [--owner] "<Full Name>"`.
 
 ## Proxmox notes
 
@@ -146,7 +151,7 @@ It prints a one-time password, ends that instructor's sessions, forces a passwor
 | Reset a student's password | Instructor page → Students and accounts → Reset password |
 | Reset an instructor's password | Sign-in → **Forgot password?** (verified email), Instructor page → Instructors → Reset password (Owner), or `docker compose exec app node scripts/reset-teacher-password.js <username>` |
 | Enable/reset instructor 2FA | Instructor avatar → **Account security** |
-| Create / disable an instructor | Instructor page → Instructors (Owner only), or `scripts/create-teacher.js [--owner] <username> "<Full Name>"` |
+| Create / disable an instructor | Instructor page → Instructors (Owner only), or `scripts/create-teacher.js [--owner] "<Full Name>"` |
 | Bulk-create instructors | Instructor page → Instructors → **Bulk add CSV** (Owner only; Email column sends 72-hour setup links when SMTP is configured) |
 | Stop everything | `docker compose down` (data stays in volumes; `down -v` would delete it) |
 

@@ -6,6 +6,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { createApp } = require('../src/app');
 const A = require('../src/auth');
+const { usernameFromFullName, studentUsername } = require('../src/usernames');
 
 // These tests need a real PostgreSQL. Point TEST_DATABASE_URL at a throwaway database, e.g.
 //   docker run --rm -d -p 5433:5432 -e POSTGRES_PASSWORD=test postgres:17-alpine
@@ -53,6 +54,16 @@ test('password policy: 8 characters minimum for every role', () => {
     assert.equal(A.checkNewPassword('goodpass1', user), null);
     assert.equal(A.checkNewPassword('professor1', user), 'Password cannot be your username.');
   }
+});
+
+test('usernames are generated from full names and Student IDs', () => {
+  assert.equal(usernameFromFullName('Reyes, Pedro'), 'reyes.pedro');
+  assert.equal(usernameFromFullName('Pedro Reyes'), 'reyes.pedro');
+  assert.equal(usernameFromFullName('Dela Cruz, Juan'), 'delacruz.juan');
+  assert.equal(usernameFromFullName("O'Connor, Mary-Jane"), 'oconnor.maryjane');
+  assert.equal(studentUsername('Dela Cruz, Juan', '2023-0101'), 'delacruz.2023-0101');
+  assert.equal(studentUsername('Dela Cruz, Juan', ''), 'delacruz.juan');
+  assert.equal(studentUsername('Dela Cruz, Juan', null), 'delacruz.juan');
 });
 
 test('end-to-end: publish, release, student view, isolation', needDb, async (t) => {
@@ -109,13 +120,15 @@ test('end-to-end: publish, release, student view, isolation', needDb, async (t) 
   assert.equal((await teacher.get('/api/admin/subjects')).json.find(x => x.id === id).accountsPending, 0);
   const juan = acc.json.created.find(c => c.studentNo === '2023-0101');
   const maria = acc.json.created.find(c => c.studentNo === '2023-0102');
+  assert.equal(juan.username, 'delacruz.2023-0101');
+  assert.equal(maria.username, 'santos.2023-0102');
   assert.ok(juan.tempPassword.length >= 10);
   assert.equal((await teacher.post(`/api/admin/subjects/${id}/accounts`, {})).json.created.length, 0, 'no duplicate accounts');
   assert.ok(!JSON.stringify(await S.db.all('SELECT password_hash FROM users')).includes(juan.tempPassword), 'passwords are stored hashed');
 
   // student: forced password change before anything else
   const stu = S.client();
-  assert.equal((await stu.post('/api/login', { username: '2023-0101', password: juan.tempPassword })).json.mustChangePassword, true);
+  assert.equal((await stu.post('/api/login', { username: juan.username, password: juan.tempPassword })).json.mustChangePassword, true);
   const blocked = await stu.get('/api/student/grades');
   assert.equal(blocked.status, 403);
   assert.equal(blocked.json.error, 'password_change_required');
@@ -150,7 +163,7 @@ test('end-to-end: publish, release, student view, isolation', needDb, async (t) 
 
   // the other student sees only their own record
   const mar = S.client();
-  await mar.post('/api/login', { username: '2023-0102', password: maria.tempPassword });
+  await mar.post('/api/login', { username: maria.username, password: maria.tempPassword });
   await mar.post('/api/change-password', { current: maria.tempPassword, next: 'maria-secure-pass-1' });
   const mg = await mar.get('/api/student/grades');
   assert.equal(mg.json.student.fullName, 'Santos, Maria');
@@ -178,7 +191,8 @@ test('end-to-end: publish, release, student view, isolation', needDb, async (t) 
   assert.equal(reset.status, 200);
   assert.equal((await stu.get('/api/student/grades')).status, 401, 'old session must be invalid after reset');
   const fresh = S.client();
-  assert.equal((await fresh.post('/api/login', { username: '2023-0101', password: reset.json.tempPassword })).json.mustChangePassword, true);
+  assert.equal(reset.json.username, juan.username);
+  assert.equal((await fresh.post('/api/login', { username: juan.username, password: reset.json.tempPassword })).json.mustChangePassword, true);
 
   // logout invalidates the session
   assert.equal((await mar.post('/api/logout', {})).status, 200);
@@ -238,24 +252,21 @@ test('teacher management: owners create, reset, disable and promote instructors'
   const plain = S.client();
   await plain.post('/api/login', { username: 'plain', password: 'teacher-pass-1234' });
   assert.equal((await plain.get('/api/admin/teachers')).status, 403);
-  assert.equal((await plain.post('/api/admin/teachers', { username: 'x', fullName: 'X' })).status, 403);
+  assert.equal((await plain.post('/api/admin/teachers', { fullName: 'X' })).status, 403);
   assert.equal((await plain.put(`/api/admin/teachers/${ownerId}/owner`, { owner: false })).status, 403);
 
-  // create, with a one-time password and case-sensitive uniqueness
-  const made = await owner.post('/api/admin/teachers', { username: 'newbie', fullName: 'New Teacher' });
+  // create, with a generated username and a one-time password
+  const made = await owner.post('/api/admin/teachers', { fullName: 'Teacher, New' });
   assert.equal(made.status, 201);
+  assert.equal(made.json.username, 'teacher.new');
   assert.ok(made.json.tempPassword.length >= 16);
   assert.equal(made.json.isOwner, false);
-  assert.equal((await owner.post('/api/admin/teachers', { username: 'newbie', fullName: 'Dup' })).status, 409);
-  const variant = await owner.post('/api/admin/teachers', { username: 'NEWBIE', fullName: 'Case Variant' });
-  assert.equal(variant.status, 201, 'case variants are different accounts');
-  assert.equal((await S.client().post('/api/login', { username: 'NEWBIE', password: variant.json.tempPassword })).status, 200);
-  assert.equal((await S.client().post('/api/login', { username: 'newbie', password: variant.json.tempPassword })).status, 401);
-  assert.equal((await owner.post('/api/admin/teachers', { username: 'x', fullName: '' })).status, 400);
+  assert.equal((await owner.post('/api/admin/teachers', { fullName: 'Teacher, New' })).status, 409, 'the generated username must be unique');
+  assert.equal((await owner.post('/api/admin/teachers', { fullName: '' })).status, 400);
 
   // the new instructor is forced to choose a password
   const nc = S.client();
-  assert.equal((await nc.post('/api/login', { username: 'newbie', password: made.json.tempPassword })).json.mustChangePassword, true);
+  assert.equal((await nc.post('/api/login', { username: made.json.username, password: made.json.tempPassword })).json.mustChangePassword, true);
   assert.equal((await nc.get('/api/admin/subjects')).status, 403);
 
   // reset kills their session and forces another change
@@ -264,7 +275,7 @@ test('teacher management: owners create, reset, disable and promote instructors'
   assert.notEqual(reset.json.tempPassword, made.json.tempPassword);
   assert.equal((await nc.get('/api/me')).status, 401, 'old session must be invalid after reset');
   const nc2 = S.client();
-  assert.equal((await nc2.post('/api/login', { username: 'newbie', password: reset.json.tempPassword })).json.mustChangePassword, true);
+  assert.equal((await nc2.post('/api/login', { username: made.json.username, password: reset.json.tempPassword })).json.mustChangePassword, true);
 
   // guards: self-disable, self-demote and removing the last owner
   assert.equal((await owner.put(`/api/admin/teachers/${ownerId}/active`, { active: false })).status, 400);
@@ -273,13 +284,13 @@ test('teacher management: owners create, reset, disable and promote instructors'
   // disable / re-enable
   assert.equal((await owner.put(`/api/admin/teachers/${made.json.id}/active`, { active: false })).status, 200);
   assert.equal((await nc2.get('/api/me')).status, 401, 'disabled session must be killed');
-  assert.equal((await S.client().post('/api/login', { username: 'newbie', password: reset.json.tempPassword })).status, 401, 'disabled cannot sign in');
+  assert.equal((await S.client().post('/api/login', { username: made.json.username, password: reset.json.tempPassword })).status, 401, 'disabled cannot sign in');
   assert.equal((await owner.put(`/api/admin/teachers/${made.json.id}/active`, { active: true })).status, 200);
 
   // promote / demote
   assert.equal((await owner.put(`/api/admin/teachers/${made.json.id}/owner`, { owner: true })).status, 200);
   list = await owner.get('/api/admin/teachers');
-  assert.equal(list.json.find(x => x.username === 'newbie').isOwner, true);
+  assert.equal(list.json.find(x => x.username === made.json.username).isOwner, true);
   assert.equal((await owner.put(`/api/admin/teachers/${made.json.id}/owner`, { owner: false })).status, 200);
 
   // bad ids / payloads
@@ -299,39 +310,44 @@ test('bulk instructor onboarding from CSV', needDb, async (t) => {
   t.after(S.close);
   await S.addTeacher('owner', 'Owner Teacher');
   await S.addTeacher('plain', 'Plain Teacher');
+  await S.addTeacher('zero.bulk', 'Existing Zero');
   const owner = S.client();
   await owner.post('/api/login', { username: 'owner', password: 'teacher-pass-1234' });
 
   const csv = [
-    'Username,Full name,Email,Owner',
-    'bulk.one,Bulk One,bulk1@school.edu,no',
-    'bulk-two,Bulk Two,,yes',
-    'owner,Duplicate Owner,owner@school.edu,no',
-    'bad user,Bad Username,bad@school.edu,no',
-    'bulk.one,Duplicate In File,dup@school.edu,no',
-    'bulk.three,Bulk Three,,',
+    'Full name,Email,Owner',
+    '"One, Bulk",bulk1@school.edu,no',
+    '"One, Bulk",dup@school.edu,no',
+    '"Two, Bulk",,yes',
+    '"Zero, Bulk",,no',
+    '"Three, Bulk",,',
+    ',bad@school.edu,no',
   ].join('\r\n');
   const r = await owner.post('/api/admin/teachers/bulk', { csv });
   assert.equal(r.status, 200);
   assert.equal(r.json.created.length, 3, 'valid rows are created');
-  assert.equal(r.json.created.find(x => x.username === 'bulk-two').isOwner, true, 'Owner column is honoured');
+  assert.equal(r.json.created.find(x => x.username === 'two.bulk').isOwner, true, 'Owner column is honoured');
   for (const c of r.json.created) assert.ok(c.tempPassword.length >= 16);
-  assert.equal(r.json.created.find(x => x.username === 'bulk.one').emailStatus, 'not_configured', 'email without SMTP is reported');
-  assert.equal(r.json.created.find(x => x.username === 'bulk-two').emailStatus, 'not_provided', 'blank email is reported');
+  assert.equal(r.json.created.find(x => x.username === 'one.bulk').emailStatus, 'not_configured', 'email without SMTP is reported');
+  assert.equal(r.json.created.find(x => x.username === 'three.bulk').emailStatus, 'not_provided', 'blank email is reported');
   assert.equal(r.json.emailSummary.notConfigured, 1);
   assert.equal(r.json.emailSummary.notProvided, 2);
-  assert.equal(r.json.errors.length, 3, 'bad, duplicate and existing rows are reported');
+  assert.equal(r.json.errors.length, 3, 'missing, duplicate and existing rows are reported');
   assert.match(r.json.errors.map(e => e.reason).join(' '), /already exists/);
-  assert.equal(r.json.totalTeachers, 5, 'two existing plus three new accounts');
+  assert.match(r.json.errors.map(e => e.reason).join(' '), /duplicate generated username/);
+  assert.equal(r.json.totalTeachers, 6, 'three existing plus three new accounts');
 
-  // case-sensitive uniqueness still applies, and the accounts force a password change
-  assert.equal((await owner.post('/api/admin/teachers/bulk', { csv: 'Username,Full name\nBULK.ONE,Case Variant\n' })).json.created.length, 1);
+  // generated usernames still have to be unique, and the accounts force a password change
+  const dup = await owner.post('/api/admin/teachers/bulk', { csv: 'Full name\n"Two, Bulk"\n' });
+  assert.equal(dup.json.created.length, 0);
+  assert.match(dup.json.errors[0].reason, /already exists/);
   const nc = S.client();
-  assert.equal((await nc.post('/api/login', { username: 'bulk.one', password: r.json.created[0].tempPassword })).json.mustChangePassword, true);
+  const two = r.json.created.find(c => c.username === 'two.bulk');
+  assert.equal((await nc.post('/api/login', { username: 'two.bulk', password: two.tempPassword })).json.mustChangePassword, true);
 
   // guards
-  assert.equal((await owner.post('/api/admin/teachers/bulk', { csv: 'Name,Full name\nx,X\n' })).status, 400);
-  assert.equal((await owner.post('/api/admin/teachers/bulk', { csv: 'Username,Full name\n' })).status, 200);
+  assert.equal((await owner.post('/api/admin/teachers/bulk', { csv: 'Name,Email\nx,X@school.edu\n' })).status, 400);
+  assert.equal((await owner.post('/api/admin/teachers/bulk', { csv: 'Full name\n' })).status, 200);
   const plain = S.client();
   await plain.post('/api/login', { username: 'plain', password: 'teacher-pass-1234' });
   assert.equal((await plain.post('/api/admin/teachers/bulk', { csv })).status, 403);
@@ -349,20 +365,20 @@ test('bulk setup email sends a one-time link and never the password', needDb, as
   await owner.post('/api/login', { username: 'owner', password: 'teacher-pass-1234' });
 
   const csv = [
-    'Username,Full name,Email,Owner',
-    'alice,Alice Teacher,alice@school.edu,no',
-    'bob,Bob Teacher,,no',
-    'badmail,Bad Email,not-an-email,no',
-    'dupemail,Dup Email,ALICE@school.edu,no',
+    'Full name,Email,Owner',
+    '"Smith, Alice",alice@school.edu,no',
+    '"Jones, Bob",,no',
+    '"Bad, Email",not-an-email,no',
+    '"Doe, Jane",ALICE@school.edu,no',
   ].join('\n');
   const r = await owner.post('/api/admin/teachers/bulk', { csv });
   assert.equal(r.status, 200);
   assert.equal(r.json.created.length, 2, 'valid rows are created');
   assert.equal(r.json.errors.length, 2, 'bad and duplicate emails are reported');
   assert.match(r.json.errors.map(e => e.reason).join(' '), /email/);
-  const alice = r.json.created.find(c => c.username === 'alice');
+  const alice = r.json.created.find(c => c.username === 'smith.alice');
   assert.equal(alice.emailStatus, 'sent');
-  assert.equal(r.json.created.find(c => c.username === 'bob').emailStatus, 'not_provided');
+  assert.equal(r.json.created.find(c => c.username === 'jones.bob').emailStatus, 'not_provided');
   assert.equal(sent.length, 1);
   assert.match(sent[0].link, /setup=1/);
   assert.ok(!JSON.stringify(sent).includes('tempPassword'));
@@ -373,12 +389,12 @@ test('bulk setup email sends a one-time link and never the password', needDb, as
   const setup = await anon.post('/api/reset-password', { token: raw, password: 'alice-new-pass' });
   assert.equal(setup.status, 200);
   assert.equal(setup.json.setup, true);
-  const user = await S.db.one("SELECT email_verified_at, must_change_password FROM users WHERE username='alice'");
+  const user = await S.db.one("SELECT email_verified_at, must_change_password FROM users WHERE username='smith.alice'");
   assert.ok(user.email_verified_at, 'setup verifies the emailed address');
   assert.equal(user.must_change_password, false);
   assert.equal((await anon.post('/api/reset-password', { token: raw, password: 'again-pass-123' })).status, 400, 'link is single-use');
-  assert.equal((await anon.post('/api/login', { username: 'alice', password: alice.tempPassword })).status, 401, 'temporary password is replaced');
-  assert.equal((await anon.post('/api/login', { username: 'alice', password: 'alice-new-pass' })).json.mustChangePassword, false);
+  assert.equal((await anon.post('/api/login', { username: 'smith.alice', password: alice.tempPassword })).status, 401, 'temporary password is replaced');
+  assert.equal((await anon.post('/api/login', { username: 'smith.alice', password: 'alice-new-pass' })).json.mustChangePassword, false);
   assert.ok((await owner.get('/api/admin/audit')).json.some(a => a.action === 'teacher_setup_emails_sent'));
   assert.ok(!(await owner.get('/api/admin/audit')).json.some(a => JSON.stringify(a.detail || '').includes(alice.tempPassword)));
 });

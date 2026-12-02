@@ -3,6 +3,7 @@ const crypto = require('crypto');
 const A = require('./auth');
 const { PERIODS, isUniqueViolation } = require('./db');
 const { parseRegistrarCsv, parseCSV } = require('./csv');
+const { usernameFromFullName, studentUsername, isValidUsername } = require('./usernames');
 
 class Rollback extends Error {}
 const text = (v, min, max) => (typeof v === 'string' && v.trim().length >= min && v.trim().length <= max ? v.trim() : null);
@@ -11,27 +12,28 @@ const SETUP_MINUTES = 72 * 60;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const emailKey = v => String(v || '').trim().toLowerCase();
 
-// CSV for onboarding instructors: "Username, Full name" with optional Email and Owner columns.
-// A row with an Email also gets a 72-hour setup link; the temporary password is never emailed.
-// Rows are validated in full before anything is written; bad rows are reported, not applied.
+// CSV for onboarding instructors: "Full name" with optional Email and Owner columns.
+// The username is generated from the name, never read from the file. A row with an Email also gets a
+// 72-hour setup link; the temporary password is never emailed. Rows are validated in full before
+// anything is written; bad rows are reported, not applied.
 function parseTeacherCsv(csv) {
   const rows = parseCSV(csv);
   const norm = s => String(s).trim().toLowerCase().replace(/\s+/g, ' ');
-  const hi = rows.findIndex(r => r.some(c => norm(c) === 'username') && r.some(c => norm(c) === 'full name'));
-  if (hi < 0) throw new Error('Could not find a header row with "Username" and "Full name".');
+  const hi = rows.findIndex(r => r.some(c => norm(c) === 'full name'));
+  if (hi < 0) throw new Error('Could not find a header row with "Full name".');
   const header = rows[hi].map(norm);
-  const iUser = header.indexOf('username'), iName = header.indexOf('full name'), iOwner = header.indexOf('owner'), iEmail = header.indexOf('email');
+  const iName = header.indexOf('full name'), iOwner = header.indexOf('owner'), iEmail = header.indexOf('email');
   const out = [], errors = [], seen = new Set(), seenEmails = new Set();
   for (let i = hi + 1; i < rows.length; i++) {
     const r = rows[i];
     if (r.every(c => !String(c).trim())) continue;
     const line = i + 1;
     try {
-      const username = String(r[iUser] || '').trim();
       const fullName = String(r[iName] || '').trim();
-      if (!/^[A-Za-z0-9._-]{2,64}$/.test(username)) throw new Error('Username must be 2-64 letters, digits, dot, underscore or hyphen');
       if (!fullName || fullName.length > 80) throw new Error('Full name is required (max 80 characters)');
-      if (seen.has(username)) throw new Error('duplicate username in file');
+      const username = usernameFromFullName(fullName);
+      if (!isValidUsername(username)) throw new Error('Could not generate a username from the full name; use "Last name, First name"');
+      if (seen.has(username)) throw new Error(`duplicate generated username "${username}" in file`);
       seen.add(username);
       const emailRaw = iEmail >= 0 ? String(r[iEmail] || '').trim() : '';
       let email = '';
@@ -143,7 +145,7 @@ function mountApi(app, { db, need, audit, sessions, mailer }) {
     const s = await mine(req);
     if (!s) return notFound(res);
     const students = await db.all(`
-      SELECT st.id AS "studentId", st.student_no AS "studentNo", st.full_name AS "fullName",
+      SELECT st.id AS "studentId", st.student_no AS "studentNo", st.full_name AS "fullName", u.username,
              e.prelim, e.midterm, e.prefinal, e.finals, e.final_pct AS "finalPct", e.final_gp AS "finalGp", e.remark,
              (u.id IS NOT NULL) AS "hasAccount"
       FROM enrollments e JOIN students st ON st.id = e.student_id LEFT JOIN users u ON u.student_id = st.id
@@ -211,22 +213,30 @@ function mountApi(app, { db, need, audit, sessions, mailer }) {
     const pending = await db.all(`
       SELECT st.id, st.student_no, st.full_name FROM enrollments e JOIN students st ON st.id = e.student_id
       WHERE e.subject_id = $1 AND NOT EXISTS (SELECT 1 FROM users u WHERE u.student_id = st.id) ORDER BY st.full_name`, [s.id]);
-    const made = [];
+    const made = [], skipped = [];
     for (const st of pending) {
+      const username = studentUsername(st.full_name, st.student_no);
+      if (!isValidUsername(username)) {
+        skipped.push({ studentNo: st.student_no, fullName: st.full_name, reason: 'could not generate a valid username from the name' });
+        continue;
+      }
       const c = await credentials();
       try {
-        await db.query("INSERT INTO users (username, password_hash, role, full_name, student_id, must_change_password) VALUES ($1,$2,'student',$3,$4,true)", [st.student_no, c.hash, st.full_name, st.id]);
-        made.push({ studentNo: st.student_no, fullName: st.full_name, username: st.student_no, tempPassword: c.pw });
-      } catch (e) { if (!isUniqueViolation(e)) throw e; }
+        await db.query("INSERT INTO users (username, password_hash, role, full_name, student_id, must_change_password) VALUES ($1,$2,'student',$3,$4,true)", [username, c.hash, st.full_name, st.id]);
+        made.push({ studentNo: st.student_no, fullName: st.full_name, username, tempPassword: c.pw });
+      } catch (e) {
+        if (!isUniqueViolation(e)) throw e;
+        skipped.push({ studentNo: st.student_no, fullName: st.full_name, reason: `username ${username} already exists` });
+      }
     }
     await audit(req.user.id, 'accounts_created', `${s.code} ${s.term}: ${made.length} account(s)`, req.ip);
-    res.json({ created: made });
+    res.json({ created: made, skipped });
   });
 
   app.post('/api/admin/students/:studentId/reset-password', need('teacher'), async (req, res) => {
     const sid = toId(req.params.studentId);
     const row = sid && await db.one(`
-      SELECT u.id AS "userId", st.student_no, st.full_name FROM students st
+      SELECT u.id AS "userId", u.username, st.student_no, st.full_name FROM students st
       JOIN users u ON u.student_id = st.id
       WHERE st.id = $1 AND EXISTS (SELECT 1 FROM enrollments e JOIN subjects s ON s.id = e.subject_id WHERE e.student_id = st.id AND s.owner_id = $2)`, [sid, req.user.id]);
     if (!row) return res.status(404).json({ error: 'not_found', message: 'Student not found.' });
@@ -234,7 +244,7 @@ function mountApi(app, { db, need, audit, sessions, mailer }) {
     await db.query('UPDATE users SET password_hash = $1, must_change_password = true WHERE id = $2', [c.hash, row.userId]);
     await sessions.destroyAllFor(row.userId);
     await audit(req.user.id, 'password_reset', row.student_no, req.ip);
-    res.json({ studentNo: row.student_no, fullName: row.full_name, username: row.student_no, tempPassword: c.pw });
+    res.json({ studentNo: row.student_no, fullName: row.full_name, username: row.username, tempPassword: c.pw });
   });
 
   // ================= INSTRUCTOR ACCOUNT MANAGEMENT (owner only) =================
@@ -262,8 +272,11 @@ function mountApi(app, { db, need, audit, sessions, mailer }) {
 
   app.post('/api/admin/teachers', needOwner, async (req, res) => {
     const b = req.body || {};
-    const username = text(b.username, 2, 64), fullName = text(b.fullName, 2, 80);
-    if (!username || !fullName) return res.status(400).json({ error: 'bad_request', message: 'Username and full name are required.' });
+    const fullName = text(b.fullName, 2, 80);
+    if (!fullName) return res.status(400).json({ error: 'bad_request', message: 'Full name is required.' });
+    const username = usernameFromFullName(fullName);
+    if (!isValidUsername(username))
+      return res.status(400).json({ error: 'bad_request', message: 'Could not generate a username from that full name. Use "Last name, First name".' });
     const pw = A.tempPassword(16);
     try {
       const row = await db.one(
@@ -272,7 +285,7 @@ function mountApi(app, { db, need, audit, sessions, mailer }) {
       await audit(req.user.id, 'teacher_created', `${username} (${fullName})${b.owner === true ? ' [owner]' : ''}`, req.ip);
       res.status(201).json({ id: row.id, username, fullName, isOwner: b.owner === true, tempPassword: pw });
     } catch (e) {
-      if (isUniqueViolation(e)) return res.status(409).json({ error: 'exists', message: 'That username is already in use.' });
+      if (isUniqueViolation(e)) return res.status(409).json({ error: 'exists', message: `The generated username "${username}" is already in use.` });
       throw e;
     }
   });
@@ -295,7 +308,7 @@ function mountApi(app, { db, need, audit, sessions, mailer }) {
     const pendingEmails = new Set(current.map(t => emailKey(t.email)).filter(Boolean));
     for (const row of parsed.rows) {
       let reason = null;
-      if (pendingUsers.has(row.username)) reason = 'username already exists';
+      if (pendingUsers.has(row.username)) reason = `generated username "${row.username}" already exists`;
       else if (row.email && pendingEmails.has(emailKey(row.email))) reason = 'email already used by an instructor';
       if (reason) { errors.push({ line: row.line, reason }); continue; }
       pendingUsers.add(row.username);
@@ -331,7 +344,7 @@ function mountApi(app, { db, need, audit, sessions, mailer }) {
           email: row.email || null, emailStatus, tempPassword: pw });
       } catch (e) {
         if (!isUniqueViolation(e)) throw e;
-        errors.push({ line: row.line, reason: 'username already exists' });
+        errors.push({ line: row.line, reason: `generated username "${row.username}" already exists` });
       }
     }
     if (created.length) await audit(req.user.id, 'teachers_bulk_created', `${created.length} account(s)`, req.ip);

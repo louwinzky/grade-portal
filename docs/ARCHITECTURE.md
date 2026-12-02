@@ -40,8 +40,10 @@ hashing/sessions/lockout, `src/csv.js` importer, `src/db.js` pool, transactions 
 ## Data model (PostgreSQL)
 - `students(student_no, full_name)`: identity from the school's Student ID; unique and case-sensitive.
 - `users(username, password_hash, role teacher|student, student_id UNIQUE, must_change_password, is_owner, active,
-  email, email_verified_at, totp_secret, ...)`: at most one account per student; usernames are unique and
-  case-sensitive (`Prof` ≠ `prof`). Email and 2FA columns are instructor-only; migration `005` adds them.
+  email, email_verified_at, totp_secret, ...)`: at most one account per student. Usernames are generated from names:
+  students use `lastname.studentID` (fallback `lastname.firstname` when the ID is blank), instructors use
+  `lastname.firstname`. Usernames are unique and case-sensitive on sign-in; generated names are lowercase.
+  Email and 2FA columns are instructor-only; migration `005` adds them.
 - `subjects(owner_id, code, title, term, section, rel_prelim, rel_midterm, rel_prefinal, rel_finals, last_import_at)`:
   the `rel_*` booleans are the release switches; `last_import_at` drives the Overview/header import note.
 - `enrollments(subject_id, student_id, prelim, midterm, prefinal, finals, final_pct, final_gp, remark)`:

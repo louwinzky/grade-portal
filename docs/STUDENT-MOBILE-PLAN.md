@@ -26,7 +26,7 @@ or any URL with a query string. Grade responses are fetched live and are never s
 
 ## Phase 2 — APK/IPA via Capacitor (not started)
 
-This is the path if the school needs a downloadable app like KARA-OKAY, but it is still the existing web UI in a
+This is the path if the school needs a downloadable app, but it is still the existing web UI in a
 native WebView. It needs more than a manifest because the WebView origin differs from the portal origin, so the
 current `SameSite=Strict` cookie and same-origin CSRF check will block plain API calls.
 
