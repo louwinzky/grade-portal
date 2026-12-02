@@ -202,17 +202,26 @@
     const url = URL.createObjectURL(new Blob([rows.map(r => r.map(csvCell).join(',')).join('\r\n')], { type: 'text/csv' }));
     const a = h('a', { href: url, download: filename }); document.body.append(a); a.click(); a.remove(); URL.revokeObjectURL(url);
   }
-  function credentialsDialog(title, list, { idLabel = 'Student ID', filename = 'student-credentials.csv' } = {}) {
+  function credentialsDialog(title, list, { idLabel = 'Student ID', filename = 'student-credentials.csv', emailColumn = false } = {}) {
+    // Instructor rows use the username as the ID column, so don't repeat it as a "Username" column.
+    const showUsername = idLabel !== 'Username';
+    const headers = [idLabel, 'Name', ...(showUsername ? ['Username'] : []), ...(emailColumn ? ['Email', 'Setup link'] : []), 'Temporary password'];
+    const emailLabel = s => ({ sent: 'Sent', failed: 'Failed — use password', not_configured: 'SMTP off', not_provided: 'No email in CSV' })[s] || s || '—';
+    const cells = c => [c.studentNo, c.fullName, ...(showUsername ? [c.username] : []),
+      ...(emailColumn ? [c.email || '—', emailLabel(c.emailStatus)] : []), h('code', {}, c.tempPassword)]
+      .map(value => h('td', {}, value));
+    const csvRow = c => [c.studentNo, c.fullName, ...(showUsername ? [c.username] : []), ...(emailColumn ? [c.email || '', c.emailStatus || ''] : []), c.tempPassword];
     const dlg = h('dialog', { class: 'wide' },
       h('div', { class: 'dh' }, title),
       h('div', { class: 'db' },
         h('p', {}, 'Give each account holder their temporary password privately. ', h('strong', {}, 'These passwords are shown only once'), ' and cannot be recovered — they must change them at first sign-in.'),
+        emailColumn ? h('p', { class: 'hint' }, 'Rows with a setup link let the instructor choose their password from the email; the temporary password is the fallback if delivery failed.') : null,
         h('div', { class: 'tablewrap' }, h('table', {},
-          h('thead', {}, h('tr', {}, [idLabel, 'Name', 'Username', 'Temporary password'].map(t => h('th', {}, t)))),
-          h('tbody', {}, list.map(c => h('tr', {}, h('td', {}, c.studentNo), h('td', {}, c.fullName), h('td', {}, c.username), h('td', {}, h('code', {}, c.tempPassword)))))))),
+          h('thead', {}, h('tr', {}, headers.map(t => h('th', {}, t)))),
+          h('tbody', {}, list.map(c => h('tr', {}, cells(c))))))),
       h('div', { class: 'df' },
         h('button', { class: 'btn ghost', type: 'button', onclick: () => {
-          downloadCsv([[idLabel, 'Name', 'Username', 'Temporary password'], ...list.map(c => [c.studentNo, c.fullName, c.username, c.tempPassword])], filename);
+          downloadCsv([headers, ...list.map(csvRow)], filename);
         } }, 'Download CSV'),
         h('button', { class: 'btn', type: 'button', onclick: () => { dlg.close(); dlg.remove(); } }, 'I have saved these')));
     rememberDialogFocus(dlg); document.body.append(dlg); dlg.showModal();
@@ -278,11 +287,11 @@
     rememberDialogFocus(dlg); document.body.append(dlg); dlg.showModal(); u.input.focus();
   }
 
-  function errorDialog(title, errors, after) {
+  function errorDialog(title, errors, after, intro = 'These rows were not created. Fix the CSV and upload it again.') {
     const dlg = rememberDialogFocus(h('dialog', { class: 'wide' },
       h('div', { class: 'dh' }, title),
       h('div', { class: 'db' },
-        h('p', { class: 'hint' }, 'These rows were not created. Fix the CSV and upload it again.'),
+        h('p', { class: 'hint' }, intro),
         h('div', { class: 'tablewrap' }, h('table', {},
           h('thead', {}, h('tr', {}, h('th', {}, 'Line'), h('th', {}, 'Reason'))),
           h('tbody', {}, errors.map(e => h('tr', {}, h('td', {}, e.line), h('td', {}, e.reason))))))),
@@ -299,7 +308,7 @@
     const fileName = h('span', { class: 'file-name' }, 'No file chosen');
     const drop = h('label', { class: 'dropzone', for: fileId }, icon('upload'),
       h('span', { class: 'drop-text' }, h('strong', {}, 'Choose an instructor CSV or drop it here'),
-        h('span', { class: 'hint' }, 'Columns: Username, Full name, optional Owner')),
+        h('span', { class: 'hint' }, 'Columns: Username, Full name, optional Email, optional Owner')),
       fileName, file);
     drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
     drop.addEventListener('dragleave', () => drop.classList.remove('over'));
@@ -316,7 +325,7 @@
       fileName.classList.toggle('has-file', !!f);
     });
     const templateBtn = h('button', { class: 'btn ghost small', type: 'button', onclick: () => {
-      downloadCsv([['Username', 'Full name', 'Owner'], ['sample.teacher', 'Sample Teacher', 'no']], 'instructor-template.csv');
+      downloadCsv([['Username', 'Full name', 'Email', 'Owner'], ['sample.teacher', 'Sample Teacher', 'sample.teacher@school.edu', 'no']], 'instructor-template.csv');
       toast('Template downloaded.', 'ok');
     } }, 'Download template');
     const msg = h('p', { class: 'msg', role: 'alert' });
@@ -324,10 +333,10 @@
     const dlg = rememberDialogFocus(h('dialog', { class: 'wide' },
       h('div', { class: 'dh' }, 'Bulk add instructors'),
       h('div', { class: 'db' },
-        h('p', {}, 'Add several instructors at once. Each row gets a random one-time password.'),
+        h('p', {}, 'Add several instructors at once. Each row gets a one-time password; rows with an Email also get a one-time setup link sent by email.'),
         drop,
         h('div', { class: 'row-actions' }, templateBtn),
-        h('p', { class: 'hint' }, 'Up to 50 instructor accounts in total. Usernames are case-sensitive; invalid, duplicate or existing usernames are skipped and reported. Temporary passwords are shown only once.'),
+        h('p', { class: 'hint' }, 'Up to 50 instructor accounts in total. Usernames are case-sensitive; invalid, duplicate or existing usernames/emails are skipped and reported. The setup link expires in 72 hours and never contains a password. If SMTP is off or delivery fails, use the one-time password below.'),
         msg),
       h('div', { class: 'df' },
         h('button', { class: 'btn ghost', type: 'button', onclick: () => { dlg.close(); dlg.remove(); } }, 'Cancel'),
@@ -340,13 +349,19 @@
         const r = await api('/api/admin/teachers/bulk', { method: 'POST', body: { csv: csvText } });
         dlg.close(); dlg.remove();
         await openTeachers();
-        if (r.created.length) toast(`${r.created.length} instructor account(s) created.`, 'ok');
+        const es = r.emailSummary || {};
+        const emailBits = [es.sent ? `${es.sent} setup link(s) sent` : null, es.failed ? `${es.failed} email failure(s)` : null,
+          es.notConfigured ? `${es.notConfigured} without SMTP` : null].filter(Boolean);
+        if (r.created.length) toast(`${r.created.length} instructor account(s) created${emailBits.length ? ` · ${emailBits.join(', ')}` : ''}.`, 'ok');
         const showCreds = () => {
           if (r.created.length) credentialsDialog(`${r.created.length} instructor account(s) created`,
-            r.created.map(c => ({ studentNo: c.username, fullName: c.fullName, username: c.username, tempPassword: c.tempPassword })),
-            { idLabel: 'Username', filename: 'instructor-credentials.csv' });
+            r.created.map(c => ({ studentNo: c.username, fullName: c.fullName, username: c.username,
+              email: c.email, emailStatus: c.emailStatus, tempPassword: c.tempPassword })),
+            { idLabel: 'Username', filename: 'instructor-credentials.csv', emailColumn: true });
         };
-        if (r.errors.length) errorDialog('Some instructor rows were skipped', r.errors, showCreds);
+        const issues = [...(r.errors || []), ...(r.emailErrors || [])];
+        if (issues.length) errorDialog('Some instructor rows need attention', issues, showCreds,
+          'Some rows were not created; created rows with a failed setup email still appear in the credentials list. Fix the CSV and upload it again only for the rows that were not created.');
         else showCreds();
       } catch (err) { uploadBtn.disabled = false; msg.className = 'msg err'; msg.textContent = err.message; }
     });

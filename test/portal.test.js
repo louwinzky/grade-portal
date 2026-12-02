@@ -16,9 +16,9 @@ const needDb = DB_URL ? {} : { skip: 'set TEST_DATABASE_URL to run the database 
 
 const SAMPLE = fs.readFileSync(path.join(__dirname, '..', 'docs', 'sample-registrar-report.csv'), 'utf8');
 
-async function boot() {
+async function boot(opts = {}) {
   const schema = 't_' + crypto.randomBytes(6).toString('hex');
-  const app = await createApp({ connectionString: DB_URL, schema });
+  const app = await createApp({ connectionString: DB_URL, schema, ...opts });
   const server = await new Promise(r => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
   const base = `http://127.0.0.1:${server.address().port}`;
   const db = app.locals.db;
@@ -303,19 +303,23 @@ test('bulk instructor onboarding from CSV', needDb, async (t) => {
   await owner.post('/api/login', { username: 'owner', password: 'teacher-pass-1234' });
 
   const csv = [
-    'Username,Full name,Owner',
-    'bulk.one,Bulk One,no',
-    'bulk-two,Bulk Two,yes',
-    'owner,Duplicate Owner,no',
-    'bad user,Bad Username,no',
-    'bulk.one,Duplicate In File,no',
-    'bulk.three,Bulk Three,',
+    'Username,Full name,Email,Owner',
+    'bulk.one,Bulk One,bulk1@school.edu,no',
+    'bulk-two,Bulk Two,,yes',
+    'owner,Duplicate Owner,owner@school.edu,no',
+    'bad user,Bad Username,bad@school.edu,no',
+    'bulk.one,Duplicate In File,dup@school.edu,no',
+    'bulk.three,Bulk Three,,',
   ].join('\r\n');
   const r = await owner.post('/api/admin/teachers/bulk', { csv });
   assert.equal(r.status, 200);
   assert.equal(r.json.created.length, 3, 'valid rows are created');
   assert.equal(r.json.created.find(x => x.username === 'bulk-two').isOwner, true, 'Owner column is honoured');
   for (const c of r.json.created) assert.ok(c.tempPassword.length >= 16);
+  assert.equal(r.json.created.find(x => x.username === 'bulk.one').emailStatus, 'not_configured', 'email without SMTP is reported');
+  assert.equal(r.json.created.find(x => x.username === 'bulk-two').emailStatus, 'not_provided', 'blank email is reported');
+  assert.equal(r.json.emailSummary.notConfigured, 1);
+  assert.equal(r.json.emailSummary.notProvided, 2);
   assert.equal(r.json.errors.length, 3, 'bad, duplicate and existing rows are reported');
   assert.match(r.json.errors.map(e => e.reason).join(' '), /already exists/);
   assert.equal(r.json.totalTeachers, 5, 'two existing plus three new accounts');
@@ -332,6 +336,51 @@ test('bulk instructor onboarding from CSV', needDb, async (t) => {
   await plain.post('/api/login', { username: 'plain', password: 'teacher-pass-1234' });
   assert.equal((await plain.post('/api/admin/teachers/bulk', { csv })).status, 403);
   assert.ok((await owner.get('/api/admin/audit')).json.some(a => a.action === 'teachers_bulk_created'));
+});
+
+test('bulk setup email sends a one-time link and never the password', needDb, async (t) => {
+  const sent = [];
+  const mailer = { configured: true, baseUrl: 'https://grades.example.test',
+    sendSetupLink: async (m) => { sent.push(m); return true; } };
+  const S = await boot({ mailer });
+  t.after(S.close);
+  await S.addTeacher('owner', 'Owner Teacher');
+  const owner = S.client();
+  await owner.post('/api/login', { username: 'owner', password: 'teacher-pass-1234' });
+
+  const csv = [
+    'Username,Full name,Email,Owner',
+    'alice,Alice Teacher,alice@school.edu,no',
+    'bob,Bob Teacher,,no',
+    'badmail,Bad Email,not-an-email,no',
+    'dupemail,Dup Email,ALICE@school.edu,no',
+  ].join('\n');
+  const r = await owner.post('/api/admin/teachers/bulk', { csv });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.created.length, 2, 'valid rows are created');
+  assert.equal(r.json.errors.length, 2, 'bad and duplicate emails are reported');
+  assert.match(r.json.errors.map(e => e.reason).join(' '), /email/);
+  const alice = r.json.created.find(c => c.username === 'alice');
+  assert.equal(alice.emailStatus, 'sent');
+  assert.equal(r.json.created.find(c => c.username === 'bob').emailStatus, 'not_provided');
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].link, /setup=1/);
+  assert.ok(!JSON.stringify(sent).includes('tempPassword'));
+  assert.ok(!JSON.stringify(sent).includes(alice.tempPassword), 'the temporary password is not emailed');
+
+  const raw = new URL(sent[0].link).searchParams.get('token');
+  const anon = S.client();
+  const setup = await anon.post('/api/reset-password', { token: raw, password: 'alice-new-pass' });
+  assert.equal(setup.status, 200);
+  assert.equal(setup.json.setup, true);
+  const user = await S.db.one("SELECT email_verified_at, must_change_password FROM users WHERE username='alice'");
+  assert.ok(user.email_verified_at, 'setup verifies the emailed address');
+  assert.equal(user.must_change_password, false);
+  assert.equal((await anon.post('/api/reset-password', { token: raw, password: 'again-pass-123' })).status, 400, 'link is single-use');
+  assert.equal((await anon.post('/api/login', { username: 'alice', password: alice.tempPassword })).status, 401, 'temporary password is replaced');
+  assert.equal((await anon.post('/api/login', { username: 'alice', password: 'alice-new-pass' })).json.mustChangePassword, false);
+  assert.ok((await owner.get('/api/admin/audit')).json.some(a => a.action === 'teacher_setup_emails_sent'));
+  assert.ok(!(await owner.get('/api/admin/audit')).json.some(a => JSON.stringify(a.detail || '').includes(alice.tempPassword)));
 });
 
 test('login hardening, CSRF and headers', needDb, async (t) => {
@@ -366,6 +415,28 @@ test('login hardening, CSRF and headers', needDb, async (t) => {
   assert.equal(res.headers.get('x-powered-by'), null);
   assert.equal((await fetch(S.base + '/api/me')).headers.get('cache-control'), 'no-store');
   assert.equal((await fetch(S.base + '/api/student/grades')).status, 401);
+});
+
+test('student PWA manifest, icons and service worker are served', needDb, async (t) => {
+  const S = await boot();
+  t.after(S.close);
+  const manifestRes = await fetch(S.base + '/student-manifest.webmanifest');
+  assert.equal(manifestRes.status, 200);
+  assert.match(manifestRes.headers.get('content-type') || '', /manifest\+json/);
+  const manifest = await manifestRes.json();
+  assert.equal(manifest.start_url, '/student');
+  assert.equal(manifest.display, 'standalone');
+  assert.equal(manifest.icons.length, 2);
+
+  const swRes = await fetch(S.base + '/sw.js');
+  assert.equal(swRes.status, 200);
+  assert.equal(swRes.headers.get('service-worker-allowed'), '/');
+  const sw = await swRes.text();
+  assert.match(sw, /path\.startsWith\('\/api\/'\)/, 'grade responses are never cached');
+
+  const icon = await fetch(S.base + '/icons/student-icon-192.png');
+  assert.equal(icon.status, 200);
+  assert.match(icon.headers.get('content-type') || '', /image\/png/);
 });
 
 test('importer rejects bad files cleanly', async (t) => {

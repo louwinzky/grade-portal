@@ -34,12 +34,14 @@ Only Caddy publishes ports (80 redirects, 443 serves).
 ## Code layout
 `src/app.js` middleware + auth routes + pages, `src/api.js` student and instructor routes, `src/auth.js`
 hashing/sessions/lockout, `src/csv.js` importer, `src/db.js` pool, transactions and migration runner,
-`migrations/*.sql` schema, `public/` static pages (no CDN, no inline scripts).
+`migrations/*.sql` schema, `public/` static pages (no CDN, no inline scripts), and the student PWA shell
+(`public/student-manifest.webmanifest`, `public/sw.js`, `public/icons/`).
 
 ## Data model (PostgreSQL)
 - `students(student_no, full_name)`: identity from the school's Student ID; unique and case-sensitive.
-- `users(username, password_hash, role teacher|student, student_id UNIQUE, must_change_password, is_owner, active)`:
-  at most one account per student; usernames are unique and case-sensitive (`Prof` ≠ `prof`).
+- `users(username, password_hash, role teacher|student, student_id UNIQUE, must_change_password, is_owner, active,
+  email, email_verified_at, totp_secret, ...)`: at most one account per student; usernames are unique and
+  case-sensitive (`Prof` ≠ `prof`). Email and 2FA columns are instructor-only; migration `005` adds them.
 - `subjects(owner_id, code, title, term, section, rel_prelim, rel_midterm, rel_prefinal, rel_finals, last_import_at)`:
   the `rel_*` booleans are the release switches; `last_import_at` drives the Overview/header import note.
 - `enrollments(subject_id, student_id, prelim, midterm, prefinal, finals, final_pct, final_gp, remark)`:
@@ -58,8 +60,11 @@ the schema, add the next numbered file and never edit an applied file.
 - **Accounts**: the instructor creates accounts for enrolled students; random temporary passwords are returned
   once; until changed, a session can only call `/me`, `/change-password`, `/logout`. Owners can also create/reset/
   disable/promote instructors individually or bulk-create them from CSV (`POST /api/admin/teachers/bulk`), with all
-  rows validated before any write and bad rows reported by line. Release helpers (`PUT /subjects/:id/releases`)
-  are just batched updates of the same `rel_*` flags and are audited like individual switches.
+  rows validated before any write and bad rows reported by line. A CSV `Email` column creates a hashed, single-use
+  72-hour setup link in `password_resets` and emails it instead of a password; completing it sets the new password
+  and verifies the email. SMTP-off and delivery failures are reported per row and audited by count/username.
+  Release helpers (`PUT /subjects/:id/releases`) are just batched updates of the same `rel_*` flags and are audited
+  like individual switches.
 
 ## Authorization rules
 1. No session -> 401. Wrong role -> 403.
@@ -74,6 +79,10 @@ link to the FAQ. It is intentionally *not* labelled GWA, because a true GWA is u
 and this portal only knows the subjects published here. The sidebar carries the signed-in identity, the top bar is
 shared with the instructor page, and **Print** uses a print stylesheet that hides navigation and controls.
 
+The same page is an installable PWA: the manifest supplies the standalone icon/window and the service worker caches
+only the shell. `/api/*` is explicitly excluded, so no grade response is stored offline. `docs/STUDENT-MOBILE-PLAN.md`
+records the APK/Capacitor and native paths if a real app is later approved.
+
 ## Instructor security additions
 Instructor accounts can optionally add a verified email and TOTP second factor. `users` holds `email`,
 `email_verified_at`, `totp_secret`, and pending-enrollment columns; `recovery_codes`, `password_resets`, and
@@ -81,8 +90,9 @@ Instructor accounts can optionally add a verified email and TOTP second factor. 
 instructor creates a 10-minute `login_challenges` row instead of a session; `/api/login/2fa` accepts either a
 current TOTP code (±1 step) or one unused backup code, then creates the normal session. Recovery links are hashed
 with SHA-256, last 30 minutes, are single-use, and still issue a 2FA challenge after the password is changed.
-SMTP is generic and configured from `PORTAL_BASE_URL`/`SMTP_*`/`MAIL_FROM`; an SMS adapter exists but is disabled
-by default. Rate limits for these flows are in memory, like the login limiter.
+Bulk-onboarding setup links use the same table with a `setup:`-prefixed hash, last 72 hours, and verify the email
+when consumed. SMTP is generic and configured from `PORTAL_BASE_URL`/`SMTP_*`/`MAIL_FROM`; an SMS adapter exists but
+is disabled by default. Rate limits for these flows are in memory, like the login limiter.
 
 ## Known limitations / next steps
 - **Student names are global by Student ID.** A re-import updates the stored name. Fine with one instructor;
@@ -96,6 +106,8 @@ by default. Rate limits for these flows are in memory, like the login limiter.
 - **Instructor email/SMS/2FA rate limits are per-process memory**, so a multi-replica deployment would need a shared
   store. This deployment uses one app container.
 - **SMS is not enabled**; the adapter is a seam for a future, privacy-approved gateway.
+- **The student PWA has no offline grades or push notifications**; an installed APK would need the token API and
+  security review in `docs/STUDENT-MOBILE-PLAN.md` before it is built.
 - **Docker files were not run in a Docker daemon during development** (none was available); the application and
   its PostgreSQL behaviour were tested against a real PostgreSQL server, the container configuration was reviewed
   but not executed. Expect to confirm `docker compose up` on your host.

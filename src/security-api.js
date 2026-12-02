@@ -52,21 +52,25 @@ function mountSecurityApi(app, { db, need, audit, sessions, mailer, smsGateway }
   app.post('/api/reset-password', async (req, res) => {
     const b = req.body || {};
     const token = cleanToken(b.token), pw = b.password;
-    if (!token || typeof pw !== 'string') return res.status(400).json({ error: 'bad_request', message: 'Invalid reset link.' });
+    if (!token || typeof pw !== 'string') return res.status(400).json({ error: 'bad_request', message: 'Invalid setup or reset link.' });
     const wait = resetLimiter.retryAfterMs(req.ip);
     if (wait) return res.status(429).json({ error: 'locked', message: `Too many attempts. Try again in ${Math.ceil(wait / 60000)} minute(s).` });
 
-    const reset = await db.one('SELECT * FROM password_resets WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now()', [A.hashToken(token)]);
-    if (!reset) { resetLimiter.fail(req.ip); return res.status(400).json({ error: 'invalid_token', message: 'This reset link is invalid or has expired.' }); }
+    // Setup links use a prefixed hash so they cannot be mistaken for recovery or verification links.
+    const resetHash = A.hashToken(token), setupHash = A.hashToken('setup:' + token);
+    const reset = await db.one('SELECT * FROM password_resets WHERE token_hash IN ($1,$2) AND used_at IS NULL AND expires_at > now()', [resetHash, setupHash]);
+    if (!reset) { resetLimiter.fail(req.ip); return res.status(400).json({ error: 'invalid_token', message: 'This link is invalid or has expired.' }); }
     const user = await db.one("SELECT * FROM users WHERE id = $1 AND role = 'teacher' AND active", [reset.user_id]);
-    if (!user) { resetLimiter.fail(req.ip); return res.status(400).json({ error: 'invalid_token', message: 'This reset link is invalid or has expired.' }); }
+    if (!user) { resetLimiter.fail(req.ip); return res.status(400).json({ error: 'invalid_token', message: 'This link is invalid or has expired.' }); }
     const problem = A.checkNewPassword(pw, user);
     if (problem) return res.status(400).json({ error: 'weak_password', message: problem });
+    const isSetup = reset.token_hash === setupHash;
 
     let challengeToken = null;
     await db.tx(async q => {
       await q.query('UPDATE password_resets SET used_at = now() WHERE id = $1', [reset.id]);
-      await q.query('UPDATE users SET password_hash = $1, must_change_password = false WHERE id = $2', [await A.hashPassword(pw), user.id]);
+      const verifyEmail = isSetup ? ', email_verified_at = COALESCE(email_verified_at, now())' : '';
+      await q.query(`UPDATE users SET password_hash = $1, must_change_password = false${verifyEmail} WHERE id = $2`, [await A.hashPassword(pw), user.id]);
       await q.query('DELETE FROM password_resets WHERE user_id = $1', [user.id]);   // one live link per instructor
       await q.query('DELETE FROM sessions WHERE user_id = $1', [user.id]);
       if (user.totp_confirmed_at) {
@@ -76,8 +80,8 @@ function mountSecurityApi(app, { db, need, audit, sessions, mailer, smsGateway }
       }
     });
     resetLimiter.reset(req.ip);
-    await audit(user.id, 'password_reset_completed', null, req.ip);
-    res.json({ ok: true, challenge: !!challengeToken, challengeToken });
+    await audit(user.id, isSetup ? 'setup_completed' : 'password_reset_completed', null, req.ip);
+    res.json({ ok: true, setup: isSetup, challenge: !!challengeToken, challengeToken });
   });
 
   // Public: finish a password login for a 2FA-enabled instructor (issued by /api/login).

@@ -18,6 +18,7 @@ function showCode(message) {
   code.focus();
 }
 if (params.get('reset') === '1') { msg.className = 'msg ok'; msg.textContent = 'Password updated. Sign in with your new password.'; }
+if (params.get('setup') === '1') { msg.className = 'msg ok'; msg.textContent = 'Account set up. Sign in with your new password.'; }
 if (params.get('twofa') === '1' && challenge) showCode('Password updated. Enter your authenticator code to finish signing in.');
 if (params.get('forgot') === '1' || location.hash === '#forgot') showForgot();
 

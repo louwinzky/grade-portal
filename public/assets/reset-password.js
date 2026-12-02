@@ -1,7 +1,13 @@
 'use strict';
 const f = document.getElementById('f'), msg = document.getElementById('msg'), go = document.getElementById('go');
-const token = new URLSearchParams(location.search).get('token') || '';
-if (!token) { msg.className = 'msg err'; msg.textContent = 'This reset link is missing its token.'; go.disabled = true; }
+const params = new URLSearchParams(location.search);
+const token = params.get('token') || '', setup = params.get('setup') === '1';
+if (setup) {
+  document.title = 'Set up your account — Grade Portal';
+  document.getElementById('lead').textContent = 'Finish setting up your instructor account';
+  go.textContent = 'Set password and finish setup';
+}
+if (!token) { msg.className = 'msg err'; msg.textContent = setup ? 'This setup link is missing its token.' : 'This reset link is missing its token.'; go.disabled = true; }
 f.addEventListener('submit', async (e) => {
   e.preventDefault();
   const pw = document.getElementById('pw').value, cf = document.getElementById('cf').value;
@@ -17,7 +23,7 @@ f.addEventListener('submit', async (e) => {
       sessionStorage.setItem('gp2faChallenge', data.challengeToken);
       location.href = '/login?twofa=1';
     } else {
-      location.href = '/login?reset=1';
+      location.href = data.setup ? '/login?setup=1' : '/login?reset=1';
     }
   } catch (err) { msg.className = 'msg err'; msg.textContent = err.message; go.disabled = false; }
 });

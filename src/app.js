@@ -136,7 +136,7 @@ async function createApp(opts = {}) {
   });
   // Recovery and challenge routes must be reachable while signed out, so mount them before the generic 404.
   mountSecurityApi(app, { db, need, audit, sessions, mailer, smsGateway });
-  mountApi(app, { db, need, audit, sessions });
+  mountApi(app, { db, need, audit, sessions, mailer });
 
   app.use('/api', (req, res) => res.status(404).json({ error: 'not_found', message: 'Not found.' }));
 
@@ -159,6 +159,16 @@ async function createApp(opts = {}) {
   // Cache assets in production; keep local preview refreshes instant (Docker sets NODE_ENV=production).
   const assetCache = process.env.NODE_ENV === 'production' ? { maxAge: '1h' } : { maxAge: 0, etag: false, lastModified: false };
   app.use('/assets', express.static(path.join(pub, 'assets'), assetCache));
+  app.get('/student-manifest.webmanifest', (req, res) => {
+    res.set('Cache-Control', 'no-cache');
+    res.type('application/manifest+json').sendFile(path.join(pub, 'student-manifest.webmanifest'));
+  });
+  app.get('/sw.js', (req, res) => {
+    res.set('Cache-Control', 'no-cache');
+    res.set('Service-Worker-Allowed', '/');
+    res.type('application/javascript').sendFile(path.join(pub, 'sw.js'));
+  });
+  app.use('/icons', express.static(path.join(pub, 'icons'), assetCache));
 
   app.use((err, req, res, next) => {  // eslint-disable-line no-unused-vars
     if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'bad_json', message: 'Malformed request.' });

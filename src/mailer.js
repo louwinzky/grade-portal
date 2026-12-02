@@ -49,6 +49,32 @@ function createMailer(env = process.env, logger = console) {
         return false;
       }
     },
+    // Onboarding: email a one-time setup link, never the temporary password.
+    async sendSetupLink({ to, username, fullName, link }) {
+      if (!configured) { logger.warn('SMTP is not configured; instructor setup email was not sent.'); return false; }
+      try {
+        await transport.sendMail({
+          from,
+          to,
+          subject: 'Set up your Grade Portal instructor account',
+          text: [
+            `Hello ${fullName},`,
+            '',
+            'Your instructor account is ready. Use this one-time link to choose your password:',
+            link,
+            '',
+            `Username: ${username}`,
+            '',
+            'The link expires in 72 hours and can be used once. No password is included in this email.',
+            'If you did not expect this account, contact your portal administrator.',
+          ].join('\n'),
+        });
+        return true;
+      } catch (err) {
+        logger.error('Instructor setup email failed:', err.message);
+        return false;
+      }
+    },
   };
 }
 

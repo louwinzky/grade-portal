@@ -10,10 +10,12 @@ before real student data is published. The reviewer should be someone other than
 ## Scope to review
 
 - `src/app.js`, `src/auth.js`, `src/api.js`, `src/security-api.js`, `src/totp.js`, `src/mailer.js`, `src/sms.js`
-- `public/assets/*.js`, `public/login.html`, `public/reset-password.html`, `public/verify-email.html`
+- `public/assets/*.js`, `public/login.html`, `public/reset-password.html`, `public/verify-email.html`,
+  `public/student.html`, `public/sw.js`, `public/student-manifest.webmanifest`
 - `migrations/001_init.sql` through `005_auth_security.sql`
 - `docker-compose.yml`, `Dockerfile`, `Caddyfile`, `.env.example`
-- Test evidence: `npm test` (12 tests) and `npm audit` (0 vulnerabilities at time of writing)
+- `docs/STUDENT-MOBILE-PLAN.md` (future token API surface, not implemented)
+- Test evidence: `npm test` (14 tests) and `npm audit` (0 vulnerabilities at time of writing)
 
 ## Threat model / claims to verify
 
@@ -26,6 +28,8 @@ before real student data is published. The reviewer should be someone other than
 | Sessions are `HttpOnly`/`SameSite=Strict`/`Secure` behind HTTPS, hashed at rest, and revoked on reset/disable | `src/auth.js`, `docker-compose.yml` |
 | TOTP enrollment requires a valid code; backup codes are single-use; disabling/regenerating requires the password | `src/security-api.js`, `test/security.test.js` |
 | Recovery links are 30-minute, single-use, hashed, do not enumerate accounts, and re-challenge 2FA users | `src/security-api.js`, `test/security.test.js` |
+| Bulk setup links are 72-hour, single-use, hashed with a separate prefix, verify the email, never contain a password, and failures are audited without credentials | `src/api.js`, `src/mailer.js`, `src/security-api.js`, `test/portal.test.js` |
+| Student PWA caches only the app shell; `/api/*` and token-bearing URLs are never cached | `public/sw.js`, `test/portal.test.js` |
 | Write APIs reject cross-origin/non-JSON requests; CSP blocks inline/external scripts | `src/app.js` |
 | Database is not published; app container is non-root, read-only, capabilities dropped | `docker-compose.yml`, `Dockerfile` |
 | Backup/restore works and backups are off-host | `scripts/backup-db.sh`, `scripts/restore-db.sh` |
@@ -34,7 +38,8 @@ before real student data is published. The reviewer should be someone other than
 
 1. Authentication/session edge cases: challenge reuse, token expiry, logout during challenge, email change while 2FA on.
 2. Authorization: any teacher route that trusts client-supplied IDs, Owner self-lockout paths.
-3. Recovery abuse: rate-limit bypass via username casing/proxy headers, email injection, SMTP misconfiguration.
+3. Recovery abuse: rate-limit bypass via username casing/proxy headers, email injection, SMTP misconfiguration,
+   bulk setup-link prefix separation, duplicate-email handling and credential leakage in audit/log payloads.
 4. Data exposure: logs, error messages, audit details, JSON payloads, browser storage, print/PDF output.
 5. Deployment: Caddy TLS, reverse-proxy headers, container hardening, volume permissions, backup secrets.
 6. Privacy: retention and registrar authority to publish grades outside the official system.

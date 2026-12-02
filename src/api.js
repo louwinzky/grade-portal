@@ -1,4 +1,5 @@
 'use strict';
+const crypto = require('crypto');
 const A = require('./auth');
 const { PERIODS, isUniqueViolation } = require('./db');
 const { parseRegistrarCsv, parseCSV } = require('./csv');
@@ -6,8 +7,12 @@ const { parseRegistrarCsv, parseCSV } = require('./csv');
 class Rollback extends Error {}
 const text = (v, min, max) => (typeof v === 'string' && v.trim().length >= min && v.trim().length <= max ? v.trim() : null);
 const toId = v => { const n = Number(v); return Number.isInteger(n) && n > 0 && n < 2_147_483_647 ? n : null; };
+const SETUP_MINUTES = 72 * 60;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const emailKey = v => String(v || '').trim().toLowerCase();
 
-// CSV for onboarding instructors: "Username, Full name" with an optional Owner column.
+// CSV for onboarding instructors: "Username, Full name" with optional Email and Owner columns.
+// A row with an Email also gets a 72-hour setup link; the temporary password is never emailed.
 // Rows are validated in full before anything is written; bad rows are reported, not applied.
 function parseTeacherCsv(csv) {
   const rows = parseCSV(csv);
@@ -15,8 +20,8 @@ function parseTeacherCsv(csv) {
   const hi = rows.findIndex(r => r.some(c => norm(c) === 'username') && r.some(c => norm(c) === 'full name'));
   if (hi < 0) throw new Error('Could not find a header row with "Username" and "Full name".');
   const header = rows[hi].map(norm);
-  const iUser = header.indexOf('username'), iName = header.indexOf('full name'), iOwner = header.indexOf('owner');
-  const out = [], errors = [], seen = new Set();
+  const iUser = header.indexOf('username'), iName = header.indexOf('full name'), iOwner = header.indexOf('owner'), iEmail = header.indexOf('email');
+  const out = [], errors = [], seen = new Set(), seenEmails = new Set();
   for (let i = hi + 1; i < rows.length; i++) {
     const r = rows[i];
     if (r.every(c => !String(c).trim())) continue;
@@ -28,14 +33,23 @@ function parseTeacherCsv(csv) {
       if (!fullName || fullName.length > 80) throw new Error('Full name is required (max 80 characters)');
       if (seen.has(username)) throw new Error('duplicate username in file');
       seen.add(username);
+      const emailRaw = iEmail >= 0 ? String(r[iEmail] || '').trim() : '';
+      let email = '';
+      if (emailRaw) {
+        if (emailRaw.length > 200 || !EMAIL_RE.test(emailRaw)) throw new Error('Email must be a valid address (max 200 characters)');
+        const key = emailKey(emailRaw);
+        if (seenEmails.has(key)) throw new Error('duplicate email in file');
+        seenEmails.add(key);
+        email = emailRaw;
+      }
       const owner = iOwner >= 0 && /^(true|yes|1|owner)$/i.test(String(r[iOwner] || '').trim());
-      out.push({ line, username, fullName, owner });
+      out.push({ line, username, fullName, owner, email });
     } catch (e) { errors.push({ line, reason: e.message }); }
   }
   return { rows: out, errors };
 }
 
-function mountApi(app, { db, need, audit, sessions }) {
+function mountApi(app, { db, need, audit, sessions, mailer }) {
   // ================= STUDENT: read-only, own grades, released periods only =================
   app.get('/api/student/grades', need('student'), async (req, res) => {
     const rows = await db.all(`
@@ -263,7 +277,7 @@ function mountApi(app, { db, need, audit, sessions }) {
     }
   });
 
-  // Bulk onboarding from a CSV of usernames and names. One temporary password per row, shown once.
+  // Bulk onboarding from CSV. An Email column sends a 72-hour setup link instead of a password.
   app.post('/api/admin/teachers/bulk', needOwner, async (req, res) => {
     const csv = (req.body || {}).csv;
     if (typeof csv !== 'string' || !csv.trim()) return res.status(400).json({ error: 'bad_request', message: 'No CSV content received.' });
@@ -271,28 +285,60 @@ function mountApi(app, { db, need, audit, sessions }) {
     try { parsed = parseTeacherCsv(csv); } catch (e) { return res.status(400).json({ error: 'bad_csv', message: e.message }); }
 
     const MAX_TEACHERS = 50;
-    const current = await db.all("SELECT username FROM users WHERE role = 'teacher'");
+    const current = await db.all("SELECT username, email FROM users WHERE role = 'teacher'");
     if (current.length + parsed.rows.length > MAX_TEACHERS)
       return res.status(400).json({ error: 'too_many', message: `This portal supports up to ${MAX_TEACHERS} instructor accounts. The file would create too many.` });
 
-    const existing = new Set(current.map(t => t.username));
-    const created = [], errors = [...parsed.errors];
+    // Validate every row against the file and the database before writing anything.
+    const errors = [...parsed.errors], rows = [];
+    const pendingUsers = new Set(current.map(t => t.username));
+    const pendingEmails = new Set(current.map(t => emailKey(t.email)).filter(Boolean));
     for (const row of parsed.rows) {
-      if (existing.has(row.username)) { errors.push({ line: row.line, reason: 'username already exists' }); continue; }
+      let reason = null;
+      if (pendingUsers.has(row.username)) reason = 'username already exists';
+      else if (row.email && pendingEmails.has(emailKey(row.email))) reason = 'email already used by an instructor';
+      if (reason) { errors.push({ line: row.line, reason }); continue; }
+      pendingUsers.add(row.username);
+      if (row.email) pendingEmails.add(emailKey(row.email));
+      rows.push(row);
+    }
+
+    const created = [], emailErrors = [], sent = [], failed = [];
+    let notConfigured = 0, notProvided = 0;
+    for (const row of rows) {
       const pw = A.tempPassword(16);
       try {
-        await db.query(
-          "INSERT INTO users (username, password_hash, role, full_name, is_owner, must_change_password) VALUES ($1,$2,'teacher',$3,$4,true)",
-          [row.username, await A.hashPassword(pw), row.fullName, row.owner]);
-        existing.add(row.username);
-        created.push({ username: row.username, fullName: row.fullName, isOwner: row.owner, tempPassword: pw });
+        const u = await db.one(
+          "INSERT INTO users (username, password_hash, role, full_name, email, is_owner, must_change_password) VALUES ($1,$2,'teacher',$3,$4,$5,true) RETURNING id",
+          [row.username, await A.hashPassword(pw), row.fullName, row.email || null, row.owner]);
+        let emailStatus = 'not_provided';
+        if (!row.email) notProvided++;
+        else if (!mailer.configured || typeof mailer.sendSetupLink !== 'function') { emailStatus = 'not_configured'; notConfigured++; }
+        else {
+          const raw = crypto.randomBytes(32).toString('base64url');
+          await db.query('DELETE FROM password_resets WHERE user_id = $1', [u.id]);
+          await db.query('INSERT INTO password_resets (user_id, token_hash, requested_ip, expires_at) VALUES ($1,$2,$3,now() + make_interval(mins => $4))',
+            [u.id, A.hashToken('setup:' + raw), req.ip || null, SETUP_MINUTES]);
+          const link = `${mailer.baseUrl}/reset-password?token=${raw}&setup=1`;
+          let ok = false;
+          try { ok = !!(await mailer.sendSetupLink({ to: row.email, username: row.username, fullName: row.fullName, link })); }
+          catch (_) { ok = false; }
+          emailStatus = ok ? 'sent' : 'failed';
+          if (ok) sent.push(row.username);
+          else { failed.push(row.username); emailErrors.push({ line: row.line, reason: `account created; setup email failed for ${row.username}` }); }
+        }
+        created.push({ line: row.line, username: row.username, fullName: row.fullName, isOwner: row.owner,
+          email: row.email || null, emailStatus, tempPassword: pw });
       } catch (e) {
         if (!isUniqueViolation(e)) throw e;
         errors.push({ line: row.line, reason: 'username already exists' });
       }
     }
     if (created.length) await audit(req.user.id, 'teachers_bulk_created', `${created.length} account(s)`, req.ip);
-    res.json({ created, errors, totalTeachers: current.length + created.length });
+    if (sent.length) await audit(req.user.id, 'teacher_setup_emails_sent', `${sent.length} link(s): ${sent.join(', ')}`, req.ip);
+    if (failed.length) await audit(req.user.id, 'teacher_setup_emails_failed', `${failed.length} link(s): ${failed.join(', ')}`, req.ip);
+    res.json({ created, errors, emailErrors, totalTeachers: current.length + created.length,
+      emailSummary: { sent: sent.length, failed: failed.length, notConfigured, notProvided } });
   });
 
   app.post('/api/admin/teachers/:id/reset-password', needOwner, async (req, res) => {

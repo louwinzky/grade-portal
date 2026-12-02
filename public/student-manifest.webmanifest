@@ -1,0 +1,17 @@
+{
+  "id": "/student",
+  "name": "Grade Portal — Student Grades",
+  "short_name": "Grades",
+  "description": "View the grades your instructor has published.",
+  "lang": "en",
+  "start_url": "/student",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#ececef",
+  "theme_color": "#0b5794",
+  "icons": [
+    { "src": "/icons/student-icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "/icons/student-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

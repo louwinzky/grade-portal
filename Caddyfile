@@ -1,7 +1,33 @@
 # HTTPS for the LAN using Caddy's built-in internal certificate authority.
 # Students' devices must trust that CA once (see README), or replace `tls internal` with your school's certificate.
-{$PORTAL_HOST:grades.school.lan} {
-	tls internal
-	encode gzip
-	reverse_proxy app:3000
+{
+    admin off
 }
+
+grades.school.lan {
+    tls internal
+
+    @school_lans remote_ip 192.168.10.0/24 192.168.20.0/24 192.168.50.0/24
+
+    handle @school_lans {
+        reverse_proxy app:3000
+    }
+
+wazuh.school.lan {
+    tls internal
+
+    @school_lans remote_ip 192.168.10.0/24 192.168.20.0/24 192.168.50.0/24
+
+    handle @school_lans {
+        reverse_proxy https://192.168.40.100:8443 {
+            transport http {
+                tls_insecure_skip_verify
+            }
+        }
+    }
+
+    handle {
+        respond "Forbidden" 403
+    }
+}
+

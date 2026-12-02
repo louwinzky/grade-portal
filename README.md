@@ -66,6 +66,13 @@ starts at the top.
 
 `docs/sample-registrar-report.csv` is a real export from the gradebook you can try first.
 
+### Student mobile (PWA)
+
+Students can open `/student` on a phone and choose **Add to Home Screen**. The installable PWA opens in a standalone
+window and uses the existing sign-in and grade API — no separate app or token is needed. The service worker caches
+only the app shell; grades are always fetched live and never stored offline. HTTPS is required for installation on
+real devices. `docs/STUDENT-MOBILE-PLAN.md` records the later APK/Capacitor and native-app options.
+
 ## Instructor accounts
 
 The **first instructor created becomes the Owner**. The Owner (and any other instructor they promote) sees an
@@ -81,9 +88,13 @@ The **first instructor created becomes the Owner**. The Owner (and any other ins
   are kept. Re-enable to let them back in with their existing password.
 - **Make owner / Remove owner** — owners can create and manage accounts. At least one active Owner is always kept;
   you cannot disable or demote yourself.
-- **Bulk add CSV** — upload a `Username, Full name` CSV with an optional `Owner` column to onboard several
-  instructors at once. Download the template if needed. Invalid, duplicate and existing usernames are skipped and
-  reported line by line; every created account gets its own one-time password, shown only once and downloadable.
+- **Bulk add CSV** — upload a `Username, Full name` CSV with optional `Email` and `Owner` columns (template in the
+  dialog). A row with an Email also receives a one-time **setup link** valid for 72 hours; the email contains the
+  username and link, never a password. Finishing setup verifies the email and replaces the temporary password.
+  Blank Email still creates the account and leaves the one-time password as the fallback. If SMTP is off or delivery
+  fails, the row is reported by line and the password is shown once in the credentials dialog. Invalid, duplicate
+  or existing usernames/emails are skipped and reported before any account is written; the ~50-account cap still
+  applies.
 - **Copy list / Export CSV** — copy the instructor list to the clipboard as tab-separated text, or download it as
   a CSV for record-keeping (username, name, status, access, subject count and last login).
 
@@ -136,7 +147,7 @@ It prints a one-time password, ends that instructor's sessions, forces a passwor
 | Reset an instructor's password | Sign-in → **Forgot password?** (verified email), Instructor page → Instructors → Reset password (Owner), or `docker compose exec app node scripts/reset-teacher-password.js <username>` |
 | Enable/reset instructor 2FA | Instructor avatar → **Account security** |
 | Create / disable an instructor | Instructor page → Instructors (Owner only), or `scripts/create-teacher.js [--owner] <username> "<Full Name>"` |
-| Bulk-create instructors | Instructor page → Instructors → **Bulk add CSV** (Owner only; template available in the dialog) |
+| Bulk-create instructors | Instructor page → Instructors → **Bulk add CSV** (Owner only; Email column sends 72-hour setup links when SMTP is configured) |
 | Stop everything | `docker compose down` (data stays in volumes; `down -v` would delete it) |
 
 Copy `backups/` to another machine regularly. A backup that lives only on the same server is not a backup.
@@ -171,6 +182,8 @@ but not cached locally, so a normal refresh is enough after frontend edits in lo
 | Teachers can only manage their own subjects; only Owners can manage instructor accounts | `src/api.js` |
 | Session cookie `HttpOnly` + `SameSite=Strict` + `Secure`; tokens stored hashed; password change/reset ends other sessions | `src/auth.js` |
 | Optional instructor TOTP 2FA with single-use backup codes; recovery links/challenges hashed and short-lived | `src/security-api.js`, `migrations/005_auth_security.sql` |
+| Bulk onboarding emails a 72-hour setup link instead of a password; hashed token, single-use, send counts/usernames audited | `src/api.js`, `src/mailer.js`, `src/security-api.js` |
+| Student PWA caches only the app shell; grade API responses are never stored offline | `public/sw.js`, `public/student-manifest.webmanifest` |
 | Login lockout (5 failures / 15 min per account, 40 per IP); same error for unknown user and wrong password | `src/app.js` |
 | Recovery lockout (5 requests / 15 min per username and IP); neutral response whether or not an account exists | `src/security-api.js` |
 | Same-origin + JSON-only writes (CSRF); strict CSP, no inline scripts, no external assets | `src/app.js` |
