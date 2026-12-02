@@ -169,6 +169,9 @@ async function createApp(opts = {}) {
     res.type('application/javascript').sendFile(path.join(pub, 'sw.js'));
   });
   app.use('/icons', express.static(path.join(pub, 'icons'), assetCache));
+  // Browsers request /favicon.ico by default; the image set lives in public/favicon/.
+  app.get('/favicon.ico', (req, res) => res.sendFile(path.join(pub, 'favicon', 'favicon.ico')));
+  app.use('/favicon', express.static(path.join(pub, 'favicon'), assetCache));
 
   app.use((err, req, res, next) => {  // eslint-disable-line no-unused-vars
     if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'bad_json', message: 'Malformed request.' });

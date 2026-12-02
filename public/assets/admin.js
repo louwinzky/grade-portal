@@ -696,33 +696,51 @@
     const report = h('div', {});
     const checkBtn = h('button', { class: 'btn ghost', type: 'button' }, 'Check file');
     const importBtn = h('button', { class: 'btn', type: 'button', disabled: true }, 'Import');
-    let csvText = '';
+    let csvText = '', allowRename = false;
     file.addEventListener('change', () => {
-      importBtn.disabled = true; importBtn.textContent = 'Import'; report.replaceChildren(); csvText = '';
+      importBtn.disabled = true; importBtn.textContent = 'Import'; report.replaceChildren(); csvText = ''; allowRename = false;
       const f = file.files[0];
       fileName.textContent = f ? `${f.name} · ${(f.size / 1024).toFixed(f.size < 10240 ? 1 : 0)} KB` : 'No file chosen';
       fileName.classList.toggle('has-file', !!f);
     });
-    const showResult = (r) => report.replaceChildren(
-      h('div', { class: 'sum' }, h('span', {}, r.rows, ' ', h('em', {}, 'students in file')), h('span', {}, r.newStudents, ' ', h('em', {}, 'new')),
-        h('span', {}, r.updatedEnrollments, ' ', h('em', {}, 'already enrolled (grades updated)')), h('span', {}, r.skipped.length, ' ', h('em', {}, 'skipped'))),
-      r.renamed ? h('p', { class: 'hint' }, `${r.renamed} student name(s) differ from what the portal had and will be updated.`) : null,
-      r.skipped.length ? h('div', { class: 'tablewrap' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Line'), h('th', {}, 'Why skipped'))),
-        h('tbody', {}, r.skipped.map(k => h('tr', {}, h('td', {}, k.line), h('td', {}, k.reason)))))) : null);
+    const showResult = (r) => {
+      const parts = [
+        h('div', { class: 'sum' }, h('span', {}, r.rows, ' ', h('em', {}, 'students in file')), h('span', {}, r.newStudents, ' ', h('em', {}, 'new')),
+          r.adopted ? h('span', {}, r.adopted, ' ', h('em', {}, 'matched to an earlier no-ID row')) : null,
+          h('span', {}, r.updatedEnrollments, ' ', h('em', {}, 'already enrolled (grades updated)')), h('span', {}, r.skipped.length, ' ', h('em', {}, 'skipped'))),
+        r.renamed ? h('p', { class: 'hint' }, `${r.renamed} student name(s) differ from what the portal had and will be updated.`) : null,
+      ];
+      if (r.conflicts && r.conflicts.length) {
+        allowRename = false;
+        const confirm = h('input', { type: 'checkbox', id: `imp-rename-${s.id}` });
+        confirm.addEventListener('change', () => { allowRename = confirm.checked; importBtn.disabled = !confirm.checked; });
+        parts.push(h('div', { class: 'msg err' },
+          h('p', {}, `${r.conflicts.length} Student ID(s) already belong to a different name. Importing would rename that student and overwrite their grades, so nothing is changed until you confirm.`),
+          h('label', { class: 'check', for: confirm.id }, confirm, ' Rename these students and continue'),
+          h('ul', {}, r.conflicts.map(c => h('li', {}, `Line ${c.line}: ${c.studentNo} belongs to “${c.existingName}”, the file says “${c.newName}”.`)))));
+      }
+      if (r.skipped.length) parts.push(h('div', { class: 'tablewrap' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Line'), h('th', {}, 'Why skipped'))),
+        h('tbody', {}, r.skipped.map(k => h('tr', {}, h('td', {}, k.line), h('td', {}, k.reason)))))));
+      report.replaceChildren(...parts.filter(Boolean));
+    };
     checkBtn.addEventListener('click', async () => {
       if (!file.files[0]) { report.replaceChildren(h('p', { class: 'msg err' }, 'Choose the Registrar Report CSV first.')); return; }
       checkBtn.disabled = true; checkBtn.textContent = 'Checking…';
       try {
         csvText = await file.files[0].text();
+        allowRename = false;
         const r = await api(`/api/admin/subjects/${s.id}/import`, { method: 'POST', body: { csv: csvText, dryRun: true } });
-        showResult(r); importBtn.disabled = r.rows === 0; importBtn.textContent = `Import ${r.rows} student${r.rows === 1 ? '' : 's'}`;
+        showResult(r);
+        const blocked = !!(r.conflicts && r.conflicts.length);
+        importBtn.disabled = r.rows === 0 || blocked;
+        importBtn.textContent = `Import ${r.rows} student${r.rows === 1 ? '' : 's'}`;
       } catch (err) { report.replaceChildren(h('p', { class: 'msg err' }, err.message)); importBtn.disabled = true; }
       finally { checkBtn.disabled = false; checkBtn.textContent = 'Check file'; }
     });
     importBtn.addEventListener('click', async () => {
       importBtn.disabled = true; importBtn.textContent = 'Importing…';
       try {
-        const r = await api(`/api/admin/subjects/${s.id}/import`, { method: 'POST', body: { csv: csvText } });
+        const r = await api(`/api/admin/subjects/${s.id}/import`, { method: 'POST', body: { csv: csvText, allowRename } });
         lastImport = { subjectId: s.id, rows: r.rows, at: new Date().toISOString() };
         await openSubject(s.id);
         toast(`Imported ${r.rows} student${r.rows === 1 ? '' : 's'}.`, 'ok');
@@ -738,7 +756,7 @@
       let created = null;
       confirmDialog('Reset student password',
         h('p', {}, 'Reset the password for ', h('strong', {}, st.fullName), '?', h('br'),
-          h('span', { class: 'page-sub' }, st.studentNo), h('br'),
+          h('span', { class: 'page-sub' }, st.studentNo || 'No Student ID yet'), h('br'),
           h('span', { class: 'hint' }, 'Their current password and sessions stop working. The new temporary password is shown once.')),
         'Reset password',
         async () => { created = await api(`/api/admin/students/${st.studentId}/reset-password`, { method: 'POST' }); },
@@ -766,11 +784,11 @@
     const renderStudentRows = () => {
       const q = studentSearch.value.trim().toLowerCase();
       const status = accountFilter.value;
-      const rows = s.students.filter(st => (!q || `${st.fullName} ${st.studentNo}`.toLowerCase().includes(q))
+      const rows = s.students.filter(st => (!q || `${st.fullName} ${st.studentNo || ''}`.toLowerCase().includes(q))
         && (status === 'all' || (status === 'yes') === !!st.hasAccount));
       studentCount.textContent = `${rows.length} of ${s.students.length} student${s.students.length === 1 ? '' : 's'}`;
       studentTbody.replaceChildren(...rows.map(st => h('tr', {},
-        h('td', {}, st.studentNo), h('td', {}, st.fullName),
+        h('td', {}, st.studentNo || h('span', { class: 'badge off', title: 'No Student ID yet; upload a file with the ID to fill it in' }, 'No ID yet')), h('td', {}, st.fullName),
         PERIODS.map(([k]) => h('td', { class: s.released[k] ? 'num' : 'num dim', title: s.released[k] ? '' : 'Hidden from students' }, fmt(st[k]))),
         h('td', { class: s.released.finals ? 'num' : 'num dim' }, fmt(st.finalGp)),
         h('td', {}, st.remark || '—'),
@@ -818,7 +836,7 @@
           h('button', { class: 'btn danger', type: 'button', onclick: () => deleteSubject(s) }, icon('trash'), 'Delete'))),
       subnav,
       h('section', { class: 'panel subject-section', id: 'subject-import' }, h('h3', {}, '1. Publish grades from the gradebook'),
-        h('p', { class: 'hint' }, 'In the gradebook, open the section and click “Registrar Report (CSV)”, then upload that file here. Re-upload any time to update grades. Every student needs a Student ID in the gradebook.'),
+        h('p', { class: 'hint' }, 'In the gradebook, open the section and click “Registrar Report (CSV)”, then upload that file here. Re-upload any time to update grades. Students without a Student ID are kept as “No ID yet” and are matched by name when a later file supplies their ID.'),
         drop,
         h('div', { class: 'row-actions' }, checkBtn, importBtn),
         importNote, report),
@@ -827,7 +845,7 @@
         h('div', { class: 'row-actions' }, releaseAllBtn, copyReleaseBtn),
         h('p', { class: 'hint' }, 'Tick a period when you are ready for students to see it. The Final Grade appears only after all four periods are released. Greyed grades below are still hidden from students.'), relMsg),
       h('section', { class: 'panel subject-section', id: 'subject-students' }, h('h3', {}, '3. Students and accounts'),
-        h('div', { class: 'row-actions' }, acctBtn), h('p', { class: 'hint' }, 'Usernames are generated as lastname plus the last 6 digits of the Student ID (for example C-2024-03404 with Dela Cruz, Juan becomes delacruz.403404); if a Student ID has no digits, lastname.firstname is used. Each student gets a one-time temporary password.'), studentsTable),
+        h('div', { class: 'row-actions' }, acctBtn), h('p', { class: 'hint' }, 'Usernames are generated as lastname plus the last 6 digits of the Student ID (for example C-2024-03404 with Dela Cruz, Juan becomes delacruz.403404). Students without a Student ID use lastname.firstname and can be given their ID later. Each student gets a one-time temporary password.'), studentsTable),
       h('section', { class: 'panel subject-section', id: 'subject-activity' }, logDetails));
   }
 

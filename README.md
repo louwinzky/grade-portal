@@ -48,8 +48,10 @@ Stack: Node 22 + Express, PostgreSQL 17, Caddy (HTTPS), all in Docker Compose.
    enrolled students, students still without accounts and the last import time. Sidebar badges show release progress, empty subjects and pending accounts at a glance. Wrong subject? **Delete** removes
    it and its imported grades after confirmation — student accounts and other subjects are not affected.
 2. In the gradebook, open the section → **Registrar Report (CSV)**. Choose the file or drag it onto the import
-   box → **Check file** → **Import**. Every student needs a **Student ID** in the gradebook; rows without one are
-   skipped and listed. The subject header and Overview show when the last successful import happened. A sticky
+   box → **Check file** → **Import**. A blank **Student ID** is allowed: that student is stored as “No ID yet” and is
+   matched by name when a later file supplies the real ID. A Student ID that already belongs to someone else is shown
+   as a conflict and is never renamed or overwritten unless you tick the confirmation box. The subject header and
+   Overview show when the last successful import happened. A sticky
    **Publish / Release / Students / Activity** bar jumps between sections of the long subject page.
 3. **Create accounts**: usernames are generated as `lastname` + the **last 6 digits** of the Student ID. For example,
    Student ID `C-2024-03404` with the name `Dela Cruz, Juan` becomes `delacruz.403404`. If a Student ID has no digits,

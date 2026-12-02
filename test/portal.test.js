@@ -101,24 +101,25 @@ test('end-to-end: publish, release, student view, isolation', needDb, async (t) 
   assert.ok(!(await teacher.get('/api/admin/subjects')).json.some(x => x.id === dup.json.id));
   const dry = await teacher.post(`/api/admin/subjects/${id}/import`, { csv: SAMPLE, dryRun: true });
   assert.equal(dry.status, 200);
-  assert.equal(dry.json.rows, 3);
-  assert.equal(dry.json.skipped.length, 1);
-  assert.match(dry.json.skipped[0].reason, /Student ID/);
+  assert.equal(dry.json.rows, 4);
+  assert.equal(dry.json.skipped.length, 0, 'a blank Student ID is no longer skipped');
   assert.equal((await S.db.one('SELECT COUNT(*)::int AS c FROM students')).c, 0, 'dry run must not save anything');
   const real = await teacher.post(`/api/admin/subjects/${id}/import`, { csv: SAMPLE });
-  assert.equal(real.json.newStudents, 3);
+  assert.equal(real.json.newStudents, 4);
+  assert.equal((await S.db.one('SELECT COUNT(*)::int AS c FROM students WHERE student_no IS NULL')).c, 1, 'the blank-ID student is stored');
   const afterImport = await teacher.get(`/api/admin/subjects/${id}`);
   assert.ok(afterImport.json.lastImportAt, 'successful import records its timestamp');
   const listAfterImport = (await teacher.get('/api/admin/subjects')).json.find(x => x.id === id);
-  assert.equal(listAfterImport.accountsPending, 3, 'overview counts students without accounts');
+  assert.equal(listAfterImport.accountsPending, 4, 'overview counts students without accounts');
   // re-import is an update, not a duplicate
   const again = await teacher.post(`/api/admin/subjects/${id}/import`, { csv: SAMPLE });
   assert.equal(again.json.newStudents, 0);
-  assert.equal(again.json.updatedEnrollments, 3);
+  assert.equal(again.json.updatedEnrollments, 4);
+  assert.equal((await S.db.one('SELECT COUNT(*)::int AS c FROM students')).c, 4, 'blank-ID re-import matches by name, not a new row');
 
   // accounts
   const acc = await teacher.post(`/api/admin/subjects/${id}/accounts`, {});
-  assert.equal(acc.json.created.length, 3);
+  assert.equal(acc.json.created.length, 4);
   assert.equal((await teacher.get('/api/admin/subjects')).json.find(x => x.id === id).accountsPending, 0);
   const juan = acc.json.created.find(c => c.studentNo === '2023-0101');
   const maria = acc.json.created.find(c => c.studentNo === '2023-0102');
@@ -213,7 +214,7 @@ test('deleting a subject cascades grades but keeps students and accounts', needD
   assert.equal(sub.status, 201);
   await teacher.post(`/api/admin/subjects/${sub.json.id}/import`, { csv: SAMPLE });
   await teacher.post(`/api/admin/subjects/${sub.json.id}/accounts`, {});
-  assert.equal((await S.db.one('SELECT COUNT(*)::int AS c FROM enrollments WHERE subject_id = $1', [sub.json.id])).c, 3);
+  assert.equal((await S.db.one('SELECT COUNT(*)::int AS c FROM enrollments WHERE subject_id = $1', [sub.json.id])).c, 4);
 
   const other = S.client();
   await other.post('/api/login', { username: 'other', password: 'teacher-pass-1234' });
@@ -225,8 +226,8 @@ test('deleting a subject cascades grades but keeps students and accounts', needD
   assert.deepEqual(del.json, { ok: true });
   assert.equal((await teacher.get(`/api/admin/subjects/${sub.json.id}`)).status, 404);
   assert.equal((await S.db.one('SELECT COUNT(*)::int AS c FROM enrollments WHERE subject_id = $1', [sub.json.id])).c, 0, 'grades are removed with the subject');
-  assert.equal((await S.db.one('SELECT COUNT(*)::int AS c FROM students')).c, 3, 'students survive');
-  assert.equal((await S.db.one("SELECT COUNT(*)::int AS c FROM users WHERE role = 'student'")).c, 3, 'student accounts survive');
+  assert.equal((await S.db.one('SELECT COUNT(*)::int AS c FROM students')).c, 4, 'students survive');
+  assert.equal((await S.db.one("SELECT COUNT(*)::int AS c FROM users WHERE role = 'student'")).c, 4, 'student accounts survive');
   assert.equal((await S.db.one("SELECT COUNT(*)::int AS c FROM audit_log WHERE action = 'subject_deleted'")).c, 1);
 });
 
@@ -457,6 +458,22 @@ test('student PWA manifest, icons and service worker are served', needDb, async 
   assert.match(icon.headers.get('content-type') || '', /image\/png/);
 });
 
+test('favicon is served and linked from the pages', needDb, async (t) => {
+  const S = await boot();
+  t.after(S.close);
+  const ico = await fetch(S.base + '/favicon.ico');
+  assert.equal(ico.status, 200, 'browsers request /favicon.ico by default');
+  assert.match(ico.headers.get('content-type') || '', /image/);
+  for (const [file, type] of [['favicon-32x32.png', /image\/png/], ['favicon-16x16.png', /image\/png/]]) {
+    const res = await fetch(`${S.base}/favicon/${file}`);
+    assert.equal(res.status, 200, file);
+    assert.match(res.headers.get('content-type') || '', type);
+  }
+  const login = await (await fetch(S.base + '/login')).text();
+  assert.match(login, /rel="icon"[^>]*href="\/favicon\.ico"/);
+  assert.match(login, /href="\/favicon\/favicon-32x32\.png"/);
+});
+
 test('importer rejects bad files cleanly', async (t) => {
   const { parseRegistrarCsv } = require('../src/csv');
   assert.throws(() => parseRegistrarCsv('a,b\n1,2'), /header row/);
@@ -464,6 +481,67 @@ test('importer rejects bad files cleanly', async (t) => {
   const r = parseRegistrarCsv(bad);
   assert.equal(r.rows.length, 1);
   assert.equal(r.errors.length, 2);
+  const blank = parseRegistrarCsv('Student Name,Student ID,Prelim (%),Midterm (%),Pre-final (%),Final (%),Grade Point,Remark\nA B,,10,20,30,40,2.00,Passed');
+  assert.equal(blank.errors.length, 0, 'a blank Student ID is accepted');
+  assert.equal(blank.rows[0].studentNo, '');
+  const dupBlank = parseRegistrarCsv('Student Name,Student ID,Prelim (%),Midterm (%),Pre-final (%),Final (%),Grade Point,Remark\nA B,,10,20,30,40,2.00,Passed\nA B,,10,20,30,40,2.00,Passed');
+  assert.equal(dupBlank.errors.length, 1);
+  assert.match(dupBlank.errors[0].reason, /duplicate Student Name without a Student ID/);
+});
+
+test('blank Student IDs are stored, upgraded, and never overwrite another student', needDb, async (t) => {
+  const S = await boot();
+  t.after(S.close);
+  await S.addTeacher('prof', 'Prof. Reyes');
+  const teacher = S.client();
+  await teacher.post('/api/login', { username: 'prof', password: 'teacher-pass-1234' });
+  const sub = await teacher.post('/api/admin/subjects', { code: 'IMP1', title: 'Import', term: 'T1', section: 'S' });
+  const id = sub.json.id;
+  const HEAD = 'Student Name,Student ID,Prelim (%),Midterm (%),Pre-final (%),Final (%),Grade Point,Remark\n';
+  const row = (name, no, gp = '2.50') => `"${name}",${no},70,70,70,70,${gp},Passed`;
+
+  // 1. rows without a Student ID are stored provisionally
+  const first = await teacher.post(`/api/admin/subjects/${id}/import`, {
+    csv: HEAD + [row('Ace M. Natividad', ''), row('Victorio, Aleah', 'C-2024-03404')].join('\n') });
+  assert.equal(first.status, 200);
+  assert.equal(first.json.newStudents, 2);
+  assert.equal(first.json.skipped.length, 0);
+  const ace = await S.db.one("SELECT id, student_no FROM students WHERE full_name = 'Ace M. Natividad'");
+  assert.equal(ace.student_no, null);
+  assert.equal((await S.db.one('SELECT COUNT(*)::int AS c FROM enrollments WHERE subject_id = $1', [id])).c, 2);
+
+  // 2. when a later file supplies the real ID, the provisional row is upgraded in place
+  const second = await teacher.post(`/api/admin/subjects/${id}/import`, {
+    csv: HEAD + row('Ace M. Natividad', 'C-2025-09999', '3.00') });
+  assert.equal(second.status, 200);
+  assert.equal(second.json.adopted, 1);
+  assert.equal(second.json.newStudents, 0);
+  assert.equal((await S.db.one('SELECT student_no FROM students WHERE id = $1', [ace.id])).student_no, 'C-2025-09999');
+  assert.equal((await S.db.one('SELECT COUNT(*)::int AS c FROM students')).c, 2, 'no duplicate student was created');
+  assert.equal((await S.db.one('SELECT COUNT(*)::int AS c FROM enrollments WHERE subject_id = $1', [id])).c, 2, 'the enrollment moved with the student');
+
+  // 3. giving Ace another student's ID is refused rather than renaming/overwriting that student
+  const bad = await teacher.post(`/api/admin/subjects/${id}/import`, {
+    csv: HEAD + row('Ace M. Natividad', 'C-2024-03404', '3.50') });
+  assert.equal(bad.status, 409);
+  assert.equal(bad.json.error, 'name_conflict');
+  assert.equal(bad.json.conflicts[0].existingName, 'Victorio, Aleah');
+  assert.equal((await S.db.one("SELECT full_name FROM students WHERE student_no = 'C-2024-03404'")).full_name, 'Victorio, Aleah', 'the other student is untouched');
+  assert.equal((await S.db.one('SELECT student_no FROM students WHERE id = $1', [ace.id])).student_no, 'C-2025-09999');
+
+  // a dry run reports the conflict and still writes nothing
+  const dry = await teacher.post(`/api/admin/subjects/${id}/import`, {
+    csv: HEAD + row('Ace M. Natividad', 'C-2024-03404', '3.50'), dryRun: true });
+  assert.equal(dry.status, 200);
+  assert.equal(dry.json.conflicts.length, 1);
+  assert.equal((await S.db.one("SELECT full_name FROM students WHERE student_no = 'C-2024-03404'")).full_name, 'Victorio, Aleah');
+
+  // 4. an explicit rename (for example a typo correction) is allowed
+  const fixed = await teacher.post(`/api/admin/subjects/${id}/import`, {
+    csv: HEAD + row('Natividad, Ace', 'C-2025-09999', '3.00'), allowRename: true });
+  assert.equal(fixed.status, 200);
+  assert.equal(fixed.json.renamed, 1);
+  assert.equal((await S.db.one('SELECT full_name FROM students WHERE id = $1', [ace.id])).full_name, 'Natividad, Ace');
 });
 
 test('postgres: case-sensitive IDs, uniqueness, health check, idempotent migrations', needDb, async (t) => {
@@ -485,7 +563,7 @@ test('postgres: case-sensitive IDs, uniqueness, health check, idempotent migrati
   // starting a second app on the same schema must not re-run migrations or fail
   const again = await createApp({ connectionString: DB_URL, schema: S.schema });
   const applied = await again.locals.db.all('SELECT name FROM schema_migrations');
-  assert.equal(applied.length, 5);
+  assert.equal(applied.length, 6);
   await again.locals.db.close();
 
   // the database itself rejects impossible grades, independent of application checks

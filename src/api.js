@@ -3,7 +3,7 @@ const crypto = require('crypto');
 const A = require('./auth');
 const { PERIODS, isUniqueViolation } = require('./db');
 const { parseRegistrarCsv, parseCSV } = require('./csv');
-const { usernameFromFullName, studentUsername, isValidUsername } = require('./usernames');
+const { usernameFromFullName, studentUsername, isValidUsername, sameName } = require('./usernames');
 
 class Rollback extends Error {}
 const text = (v, min, max) => (typeof v === 'string' && v.trim().length >= min && v.trim().length <= max ? v.trim() : null);
@@ -174,17 +174,81 @@ function mountApi(app, { db, need, audit, sessions, mailer }) {
     const s = await mine(req);
     if (!s) return notFound(res);
     const { csv, dryRun } = req.body || {};
+    const allowRename = req.body?.allowRename === true;
     if (typeof csv !== 'string' || !csv.trim()) return res.status(400).json({ error: 'bad_request', message: 'No file content received.' });
     let parsed;
     try { parsed = parseRegistrarCsv(csv); } catch (e) { return res.status(400).json({ error: 'bad_csv', message: e.message }); }
 
-    const stats = { rows: parsed.rows.length, newStudents: 0, renamed: 0, newEnrollments: 0, updatedEnrollments: 0 };
+    // A Student ID identifies one person. If the file gives an existing ID a different name, the row is a
+    // likely mistake (wrong ID copied into another student's row) and must not rename/overwrite that student.
+    const conflicts = [];
+    const ids = [...new Set(parsed.rows.map(r => r.studentNo).filter(Boolean))];
+    if (ids.length) {
+      const existing = await db.all(
+        'SELECT student_no, full_name FROM students WHERE student_no = ANY($1::text[])',
+        [ids]);
+      const known = new Map(existing.map(e => [e.student_no, e.full_name]));
+      for (const r of parsed.rows) {
+        const name = known.get(r.studentNo);
+        if (name !== undefined && !sameName(name, r.fullName))
+          conflicts.push({ line: r.line, studentNo: r.studentNo, existingName: name, newName: r.fullName });
+      }
+    }
+    if (conflicts.length && !allowRename && !dryRun) {
+      return res.status(409).json({
+        error: 'name_conflict',
+        message: `Student ID ${conflicts[0].studentNo} already belongs to ${conflicts[0].existingName}. Refusing to rename a different student; remove the row or confirm the rename.`,
+        conflicts,
+      });
+    }
+    const conflictSet = new Set(conflicts.map(c => c.studentNo));
+    const conflictSkips = conflicts.map(c => ({
+      line: c.line,
+      reason: `Student ID ${c.studentNo} already belongs to ${c.existingName}; confirm the rename to continue`,
+    }));
+
+    const stats = { rows: parsed.rows.length, newStudents: 0, adopted: 0, renamed: 0, newEnrollments: 0, updatedEnrollments: 0 };
     try {
       await db.tx(async (q) => {
+        // Students imported without a Student ID are kept with student_no = NULL. When a later file finally
+        // supplies their ID, the row is matched by name and that provisional student is upgraded in place,
+        // so its existing enrollments and account survive.
+        const blanks = await q.all('SELECT id, student_no, full_name FROM students WHERE student_no IS NULL');
+        const findBlank = name => blanks.find(b => b.student_no === null && sameName(b.full_name, name));
         for (const r of parsed.rows) {
-          let st = await q.one('SELECT id, full_name FROM students WHERE student_no = $1', [r.studentNo]);
-          if (!st) { st = await q.one('INSERT INTO students (student_no, full_name) VALUES ($1,$2) RETURNING id', [r.studentNo, r.fullName]); stats.newStudents++; }
-          else if (st.full_name !== r.fullName) { await q.query('UPDATE students SET full_name = $1 WHERE id = $2', [r.fullName, st.id]); stats.renamed++; }
+          let st = null;
+          if (r.studentNo) {
+            st = await q.one('SELECT id, full_name FROM students WHERE student_no = $1', [r.studentNo]);
+            if (!st) {
+              const blank = findBlank(r.fullName);
+              if (blank) {
+                st = await q.one(
+                  'UPDATE students SET student_no = $1, full_name = $2 WHERE id = $3 RETURNING id, full_name',
+                  [r.studentNo, r.fullName, blank.id]);
+                blank.student_no = r.studentNo;
+                stats.adopted++;
+              } else {
+                st = await q.one('INSERT INTO students (student_no, full_name) VALUES ($1,$2) RETURNING id, full_name', [r.studentNo, r.fullName]);
+                stats.newStudents++;
+              }
+            } else if (st.full_name !== r.fullName) {
+              if (conflictSet.has(r.studentNo) && !allowRename) continue; // dry run: leave the existing student untouched
+              await q.query('UPDATE students SET full_name = $1 WHERE id = $2', [r.fullName, st.id]);
+              await q.query('UPDATE users SET full_name = $1 WHERE student_id = $2', [r.fullName, st.id]);
+              stats.renamed++;
+            }
+          } else {
+            st = findBlank(r.fullName);
+            if (!st) {
+              st = await q.one('INSERT INTO students (student_no, full_name) VALUES (NULL,$1) RETURNING id, full_name', [r.fullName]);
+              blanks.push({ id: st.id, student_no: null, full_name: r.fullName });
+              stats.newStudents++;
+            } else if (st.full_name !== r.fullName) {
+              await q.query('UPDATE students SET full_name = $1 WHERE id = $2', [r.fullName, st.id]);
+              await q.query('UPDATE users SET full_name = $1 WHERE student_id = $2', [r.fullName, st.id]);
+              stats.renamed++;
+            }
+          }
           // atomic upsert; (xmax = 0) is true only for rows that were newly inserted
           const up = await q.one(`
             INSERT INTO enrollments (subject_id, student_id, prelim, midterm, prefinal, finals, final_pct, final_gp, remark)
@@ -200,8 +264,9 @@ function mountApi(app, { db, need, audit, sessions, mailer }) {
         await q.query('UPDATE subjects SET last_import_at = now() WHERE id = $1', [s.id]);
       });
     } catch (e) { if (!(e instanceof Rollback)) throw e; }
-    if (!dryRun) await audit(req.user.id, 'grades_imported', `${s.code} ${s.term}: ${stats.rows} rows, ${parsed.errors.length} skipped`, req.ip);
-    res.json({ dryRun: !!dryRun, ...stats, skipped: parsed.errors });
+    const skipped = [...parsed.errors, ...(allowRename ? [] : conflictSkips)];
+    if (!dryRun) await audit(req.user.id, 'grades_imported', `${s.code} ${s.term}: ${stats.rows} rows, ${skipped.length} skipped`, req.ip);
+    res.json({ dryRun: !!dryRun, ...stats, skipped, conflicts: allowRename ? [] : conflicts });
   });
 
   const credentials = async () => { const pw = A.tempPassword(); return { pw, hash: await A.hashPassword(pw) }; };

@@ -38,7 +38,9 @@ hashing/sessions/lockout, `src/csv.js` importer, `src/db.js` pool, transactions 
 (`public/student-manifest.webmanifest`, `public/sw.js`, `public/icons/`).
 
 ## Data model (PostgreSQL)
-- `students(student_no, full_name)`: identity from the school's Student ID; unique and case-sensitive.
+- `students(student_no, full_name)`: identity from the school's Student ID; unique and case-sensitive. `student_no`
+  is nullable: a row imported before the ID is known is stored provisionally and upgraded in place when a later CSV
+  supplies the ID. Migration `006` adds this.
 - `users(username, password_hash, role teacher|student, student_id UNIQUE, must_change_password, is_owner, active,
   email, email_verified_at, totp_secret, ...)`: at most one account per student. Usernames are generated from names:
   students use `lastname` plus the last 6 digits of the Student ID (`C-2024-03404` → `delacruz.403404`; fallback
@@ -97,8 +99,10 @@ when consumed. SMTP is generic and configured from `PORTAL_BASE_URL`/`SMTP_*`/`M
 is disabled by default. Rate limits for these flows are in memory, like the login limiter.
 
 ## Known limitations / next steps
-- **Student names are global by Student ID.** A re-import updates the stored name. Fine with one instructor;
-  with several, restrict renames or add a registrar-owned student table.
+- **Student names are global by Student ID.** A re-import with a different name is refused as a conflict until the
+  instructor explicitly confirms the rename, so a misplaced ID cannot silently overwrite another student. A blank
+  Student ID is matched by name, so keep names stable until the ID is filled in. Fine with one instructor; with
+  several, add a registrar-owned student table.
 - **Lockout counters live in memory** (reset on restart; per process). Move them to the database if you ever run
   more than one app container.
 - **The app's database role owns the schema** (it runs migrations). A stricter setup uses a separate migration

@@ -55,4 +55,16 @@ function isValidUsername(username) {
   return USERNAME_RE.test(String(username || ''));
 }
 
-module.exports = { USERNAME_RE, splitFullName, usernameFromFullName, studentUsername, isValidUsername, idSuffix };
+// Import safety: two names are the same person when only case, accents or spacing differ.
+// A different name on an existing Student ID is treated as a possible mistake, not a silent rename.
+function sameName(a, b) {
+  const norm = s => String(s || '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+  return norm(a) === norm(b);
+}
+
+module.exports = { USERNAME_RE, splitFullName, usernameFromFullName, studentUsername, isValidUsername, idSuffix, sameName };

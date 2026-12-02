@@ -53,11 +53,14 @@ function parseRegistrarCsv(text) {
     try {
       const studentNo = String(r[idx.id] || '').trim();
       const fullName = String(r[idx.name] || '').trim();
-      if (!studentNo) throw new Error('no Student ID (fill it in the gradebook)');
-      if (!/^[A-Za-z0-9._-]{3,32}$/.test(studentNo)) throw new Error('Student ID has unsupported characters');
       if (!fullName || fullName.length > 120) throw new Error('missing or too-long name');
-      if (seen.has(studentNo.toLowerCase())) throw new Error('duplicate Student ID in file');
-      seen.add(studentNo.toLowerCase());
+      // A blank Student ID is allowed: the student is stored provisionally and can be given its real ID later.
+      if (studentNo && !/^[A-Za-z0-9._-]{3,32}$/.test(studentNo)) throw new Error('Student ID has unsupported characters');
+      const key = studentNo
+        ? 'id:' + studentNo.toLowerCase()
+        : 'name:' + fullName.toLowerCase().replace(/\s+/g, ' ');
+      if (seen.has(key)) throw new Error(studentNo ? 'duplicate Student ID in file' : 'duplicate Student Name without a Student ID in file');
+      seen.add(key);
       const gp = Number(String(r[idx.gp]).trim());
       if (!Number.isFinite(gp) || gp < 1 || gp > 5) throw new Error('Grade Point must be 1.00-5.00');
       const remark = String(r[idx.remark] || '').trim();
