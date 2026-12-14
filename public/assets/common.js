@@ -183,9 +183,24 @@
             try {
               const r = await api('/api/me/2fa/start', { method: 'POST', body: {} });
               const panel = dlg.querySelector('#enroll');
+              const manual = h('input', { class: 'mono wrap-anywhere', readonly: '', value: r.secret, id: 'sec-secret', spellcheck: 'false', autocomplete: 'off' });
+              const copy = h('button', { class: 'btn ghost small', type: 'button' }, 'Copy');
+              copy.addEventListener('click', async () => {
+                manual.select();
+                try { await navigator.clipboard.writeText(r.secret); copy.textContent = 'Copied'; }
+                catch { copy.textContent = 'Press Ctrl+C'; }
+              });
               panel.replaceChildren(
-                h('p', { class: 'note' }, `Scan this URI in your authenticator app, or enter the secret manually: ${r.secret}`),
-                h('p', { class: 'note wrap-anywhere' }, r.uri),
+                h('div', { class: 'qr-setup' },
+                  h('img', { class: 'qr', src: r.qr, alt: 'QR code for your authenticator app', width: 240, height: 240 }),
+                  h('div', { class: 'qr-steps' },
+                    h('p', { class: 'note' }, 'Scan this QR code with your authenticator app (Google, Microsoft, Authy, 1Password…).'),
+                    h('details', { class: 'qr-manual' },
+                      h('summary', {}, 'Can’t scan? Enter the secret manually'),
+                      h('p', { class: 'note' }, 'In the app choose “Enter a setup key”, then paste this secret:'),
+                      h('div', { class: 'field' }, h('label', { for: 'sec-secret' }, 'Secret key'), manual),
+                      copy,
+                      h('p', { class: 'note wrap-anywhere' }, 'Setup URI: ', r.uri)))),
                 h('div', { class: 'field' }, h('label', { for: 'sec-code' }, 'Code from app'), code),
                 h('button', { class: 'btn', type: 'button', onclick: async () => {
                   try {

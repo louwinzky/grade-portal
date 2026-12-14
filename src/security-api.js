@@ -166,7 +166,8 @@ function mountSecurityApi(app, { db, need, audit, sessions, mailer, smsGateway }
     if (u.totp_confirmed_at) return res.status(409).json({ error: 'already_enabled', message: 'Two-factor sign-in is already enabled.' });
     const secret = await T.newSecret();
     await db.query('UPDATE users SET pending_totp_secret = $1, pending_totp_at = now() WHERE id = $2', [secret, req.user.id]);
-    res.json({ secret, uri: T.provisioningUri(secret, u.username), issuer: T.ISSUER });
+    const uri = T.provisioningUri(secret, u.username);
+    res.json({ secret, uri, qr: await T.provisioningQr(secret, u.username), issuer: T.ISSUER });
   });
 
   app.post('/api/me/2fa/confirm', teacher, async (req, res) => {

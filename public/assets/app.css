@@ -152,15 +152,22 @@ select{min-width:260px;font-size:16px}
 .field label{font-weight:600;font-size:13.5px}
 .msg{min-height:1.3em;font-size:14px;margin:8px 0 0}.msg.err{color:var(--bad)}.msg.ok{color:var(--ok)}
 .wrap-anywhere{overflow-wrap:anywhere}
+.mono{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:13px}
 
 /* ---------- login ---------- */
-.login-shell{min-height:100vh;display:flex;flex-direction:column;background-color:var(--bg);background-image:radial-gradient(rgba(20,30,50,.06) 1px,transparent 1.2px);background-size:7px 7px}
-.login-box{margin:9vh auto 0;width:min(400px,92vw);background:#fff;border-radius:8px;box-shadow:0 2px 10px rgba(20,30,50,.14);overflow:hidden}
+.login-shell{min-height:100vh;display:flex;flex-direction:column;align-items:flex-end;justify-content:center;position:relative;isolation:isolate;background:#1a2a3a url('/assets/ccdi-background.jpg') center/cover no-repeat;padding:40px clamp(20px,6vw,96px);box-sizing:border-box}
+.login-shell::before{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(8,18,30,.42),rgba(8,18,30,.58));pointer-events:none;z-index:0}
+.login-shell>*{position:relative;z-index:1}
+.login-box{margin:0;width:min(420px,100%);background:#fff;border-radius:8px;box-shadow:0 10px 36px rgba(10,20,35,.35);overflow:hidden}
 .login-box .head{background:var(--blue);color:#fff;padding:24px 26px}
 .login-box .head .wordmark{font-size:30px}
 .login-box .head p{margin:8px 0 0;font-size:14px;opacity:.92}
 .login-box form{padding:24px 26px 26px}
 .login-box .note{color:var(--muted);font-size:13px;margin:14px 0 0;line-height:1.5}
+@media (max-width:700px){
+  .login-shell{align-items:center;justify-content:flex-start;padding:28px 16px}
+  .login-box{margin-top:4vh}
+}
 
 /* ---------- dialogs ---------- */
 dialog{border:0;border-radius:8px;padding:0;width:min(520px,94vw);box-shadow:0 10px 40px rgba(0,0,0,.3)}
@@ -169,6 +176,14 @@ dialog .dh{background:var(--blue);color:#fff;padding:14px 20px;font-family:var(-
 dialog .db{padding:18px 20px}
 dialog .df{display:flex;justify-content:flex-end;gap:10px;padding:0 20px 18px}
 dialog.wide{width:min(680px,94vw)}
+.qr-setup{display:grid;grid-template-columns:auto minmax(0,1fr);gap:16px;align-items:start;margin:2px 0 16px}
+.qr{display:block;width:200px;height:200px;background:#fff;border:1px solid #dde3ea;border-radius:6px;padding:6px}
+.qr-steps .note{margin-top:0}
+.qr-manual{margin-top:10px}
+.qr-manual summary{cursor:pointer;font-size:13.5px;font-weight:600;color:var(--blue-text)}
+.qr-manual[open] summary{margin-bottom:6px}
+.qr-manual .field{margin:8px 0}
+@media (max-width:560px){.qr-setup{grid-template-columns:1fr}.qr{width:170px;height:170px}}
 
 /* ---------- instructor page ---------- */
 .stack>*+*{margin-top:18px}

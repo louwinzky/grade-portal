@@ -44,6 +44,8 @@ test('2FA enrollment, challenge and backup codes', needDb, async (t) => {
   const start = await c.call('POST', '/api/me/2fa/start', {});
   assert.equal(start.status, 200);
   assert.ok(start.json.secret.length > 10);
+  assert.match(start.json.uri, /^otpauth:\/\/totp\//);
+  assert.match(start.json.qr, /^data:image\/svg\+xml;base64,/);
   const bad = await c.call('POST', '/api/me/2fa/confirm', { code: '000000' });
   assert.equal(bad.status, 400);
   const code = await T.tokenFor(start.json.secret);

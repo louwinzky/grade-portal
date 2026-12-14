@@ -117,9 +117,9 @@ Each instructor can open **Account security** from the avatar menu:
   in the database, invalidate all sessions, and still require the second factor when 2FA is enabled. Students do
   **not** get self-service recovery; their accounts remain teacher-managed.
 - **Two-factor sign-in** — optional TOTP authenticator app (Google Authenticator, Microsoft Authenticator,
-  Authy, 1Password, …). Enrollment shows the secret/URI, requires a valid code, and issues eight one-time backup
-  codes. Backup codes can be regenerated with the account password; turning 2FA off also requires the password.
-  Keep at least one backup code off the server.
+  Authy, 1Password, …). Enrollment shows a scannable QR code plus a manual secret/URI fallback, requires a valid
+  code, and issues eight one-time backup codes. Backup codes can be regenerated with the account password;
+  turning 2FA off also requires the password. Keep at least one backup code off the server.
 - **SMS** — provision-ready but **disabled**. No gateway is bundled or enabled by default; see `.env.example`.
   Recovery remains email-only until a provider is explicitly configured and approved.
 
